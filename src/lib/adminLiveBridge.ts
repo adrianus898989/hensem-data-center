@@ -92,7 +92,7 @@ export function validateAdminLiveRequest(input:unknown):Record<string,unknown> {
   if(p.action==="collectorControl")return validateCollectorControlRequest(p);
   if(p.action==="payoutAttempts"){
     const summary=p.operation==="summary",orders=p.operation==="orders",attempts=p.operation==="attempts";
-    const fields=["action","operation","dateFrom","dateTo","country","currency","platformId","provider","unknownProvider"];
+    const fields=["action","operation","dateFrom","dateTo","country","currency","platformId","provider","providerKind","unknownProvider"];
     if(!summary)fields.push("limit","offset","orderId");
     if(attempts)fields.push("runId");
     if(!summary&&!orders&&!attempts||Object.keys(p).some(key=>!fields.includes(key)))throw Error("代付尝试查询参数无效");
@@ -104,6 +104,7 @@ export function validateAdminLiveRequest(input:unknown):Record<string,unknown> {
     const text=(value:unknown,max:number)=>typeof value==="string"&&value.trim()===value&&value.length>0&&value.length<=max&&!/[\u0000-\u001f\u007f]/.test(value);
     if(p.country!=null&&!text(p.country,64)||p.currency!=null&&(typeof p.currency!=="string"||!/^[A-Z][A-Z0-9]{1,11}$/.test(p.currency))||p.platformId!=null&&(typeof p.platformId!=="string"||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(p.platformId)))throw Error("国家、平台或币种无效");
     if(p.provider!=null&&!text(p.provider,256)||p.unknownProvider!==undefined&&(typeof p.unknownProvider!=="boolean"||p.unknownProvider&&p.provider!=null))throw Error("三方筛选无效");
+    if(p.providerKind!=null&&(typeof p.providerKind!=="string"||!["provider","channel","unknown"].includes(p.providerKind)||p.providerKind==="unknown"&&p.provider!=null||p.unknownProvider===true&&p.providerKind!=="unknown"))throw Error("三方来源筛选无效");
     if(p.limit!==undefined&&(!Number.isSafeInteger(p.limit)||Number(p.limit)<1||Number(p.limit)>100)||p.offset!==undefined&&(!Number.isSafeInteger(p.offset)||Number(p.offset)<0))throw Error("分页范围无效");
     if(p.orderId!=null&&!text(p.orderId,256)||attempts&&(typeof p.runId!=="string"||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(p.runId)||!text(p.orderId,256)))throw Error("主订单标识无效");
     return {...p};

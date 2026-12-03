@@ -24,6 +24,7 @@
   return !p.reportOnly&&!!name&&(['ar','newar'].includes(source)||source==='kb'&&group(p)==='IN'&&name==='YASH.BET');
  };
  const sort=(a,b)=>String(a).localeCompare(String(b),'zh-Hans',{numeric:true});
+ const periods=[['today','今天'],['yesterday','昨日'],['before','前日'],['week','近1周'],['month','近1个月']];
  function localDate(zone){
   const parts=new Intl.DateTimeFormat('en',{timeZone:zone||undefined,year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
   const v=type=>parts.find(part=>part.type===type).value;
@@ -35,20 +36,45 @@
  }
  const act=(name,label,index,disabled=false)=>'<button type="button" class="btn" data-pa-action="'+name+'"'+(index==null?'':' data-index="'+index+'"')+(disabled?' disabled':'')+'>'+escape(label)+'</button>';
  const select=(field,label,options,value)=>'<label>'+escape(label)+'<select name="'+field+'"><option value="">全部</option>'+options.map(([id,label])=>'<option value="'+escape(id)+'"'+(value===id?' selected':'')+'>'+escape(label)+'</option>').join('')+'</select></label>';
+ const groupName=(provider,kind)=>provider==null?'三方与通道均未提供':kind==='channel'?'源站通道 · '+provider:provider;
  const statusLabels={success:'成功',failed:'失败',pending:'待回调',other:'其他'};
  const pageSize=30;
  function create(ctx){
-  let identity='',seq=0,filters={},knownProviders=[],knownCurrencies=[],unknownAvailable=false,result=null,applied=null,detail=null,level='summary',error='',busy=false;
+  let identity='',seq=0,filters={},lastShortcut='',knownProviders=[],knownCurrencies=[],unknownAvailable=false,result=null,applied=null,detail=null,level='summary',error='',busy=false;
   function clear(){
-   seq++;identity='';filters={};knownProviders=[];knownCurrencies=[];unknownAvailable=false;result=null;applied=null;detail=null;level='summary';error='';busy=false;
+   seq++;identity='';filters={};lastShortcut='';knownProviders=[];knownCurrencies=[];unknownAvailable=false;result=null;applied=null;detail=null;level='summary';error='';busy=false;
+  }
+  function referenceDay(){
+   const sites=ctx.catalog().filter(p=>supported(p)&&(!filters.country||group(p)===filters.country)&&(!filters.platformId||p.id===filters.platformId));
+   const zones=new Set(sites.map(p=>p.timezone)),mixed=zones.size>1;
+   const zone=!mixed&&sites[0]?.timezone||'UTC';
+   try{return {today:localDate(zone),zone,note:mixed?'跨时区按 UTC 选日':''};}
+   catch{return {today:localDate('UTC'),zone:'UTC',note:'快捷日期按 UTC 选日'};}
+  }
+  function periodRange(mode,today){
+   const {from,to}=ctx.periodBounds(mode,today);
+   return {dateFrom:from.slice(0,10),dateTo:to.slice(0,10)};
+  }
+  function activePeriod(today){
+   const matches=periods.filter(([id])=>{const range=periodRange(id,today);return range.dateFrom===filters.dateFrom&&range.dateTo===filters.dateTo;});
+   return matches.find(([id])=>id===lastShortcut)?.[0]||matches[0]?.[0]||'';
+  }
+  function choosePeriod(mode){
+   if(!periods.some(([id])=>id===mode))return;
+   const range=periodRange(mode,referenceDay().today);
+   change('dateFrom',range.dateFrom);change('dateTo',range.dateTo);lastShortcut=mode;
+  }
+  function shortcuts(){
+   const {today,zone,note}=referenceDay(),active=activePeriod(today);
+   const buttons=periods.map(([id,label])=>'<button type="button" class="btn" data-pa-action="period" data-period="'+id+'" aria-pressed="'+(id===active)+'" title="'+escape((id==='month'?'本月1日至今天 · ':id==='week'?'含今天共7天 · ':'')+zone)+'">'+label+'</button>');
+   return '<div class="pa-date-shortcuts" role="group" aria-label="快捷日期">'+buttons.join('')+(note?'<small>'+note+'</small>':'')+'</div>';
   }
   function sync(){
    const current=ctx.authority();
    if(identity!==current){clear();identity=current;}
    if(!Object.hasOwn(filters,'dateFrom')){
-    const first=ctx.catalog().find(p=>supported(p)&&p.timezone);
-    let day;try{day=localDate(first?.timezone);}catch{day=localDate();}
-    filters={dateFrom:day,dateTo:day,country:'',platformId:'',currency:'',provider:'',unknownProvider:false};
+    const day=referenceDay().today;
+    filters={dateFrom:day,dateTo:day,country:'',platformId:'',currency:'',provider:'',unknownProvider:false};lastShortcut='today';
    }
   }
   const allowed=kind=>ctx.can('view')&&ctx.can('query')&&(kind==='summary'||ctx.can('detail'));
@@ -61,43 +87,55 @@
    const currencies=new Set([...knownCurrencies,...applicable.map(p=>p.currency).filter(Boolean)]);
    if(applicable.some(p=>String(p.source).toLowerCase()==='ar'&&['IN','VN'].includes(group(p))))currencies.add('USDT');
    const date=(key,label)=>'<label>'+label+'<input type="date" name="'+key+'" required value="'+escape(filters[key])+'"></label>';
-   return '<form class="pa-filters">'+date('dateFrom','申请起始日')+date('dateTo','申请结束日')+
+   return '<form class="pa-filters"><div class="pa-date-set">'+date('dateFrom','申请起始日')+date('dateTo','申请结束日')+shortcuts()+'</div>'+
     select('country','国家 / 地区',countries,filters.country)+select('platformId','平台',platforms.map(p=>[p.id,p.name]).sort((a,b)=>sort(a[1],b[1])),filters.platformId)+
     '<label>币种<input name="currency" list="pa-currencies" maxlength="12" placeholder="全部" value="'+escape(filters.currency)+'"><datalist id="pa-currencies">'+[...currencies].sort(sort).map(c=>'<option value="'+escape(c)+'"></option>').join('')+'</datalist></label>'+
-    '<label>三方<input '+(filters.unknownProvider?'disabled ':'')+'name="provider" maxlength="256" placeholder="全部" list="pa-providers" value="'+escape(filters.provider)+'"><datalist id="pa-providers">'+knownProviders.map(v=>'<option value="'+escape(v)+'"></option>').join('')+'</datalist></label>'+
-    (unknownAvailable||filters.unknownProvider?'<label class="pa-unknown"><input type="checkbox" name="unknownProvider"'+(filters.unknownProvider?' checked':'')+'>未提供三方</label>':'')+
+    '<label>三方 / 通道<input '+(filters.unknownProvider?'disabled ':'')+'name="provider" maxlength="256" placeholder="全部" list="pa-providers" value="'+escape(filters.provider)+'"><datalist id="pa-providers">'+knownProviders.map(v=>'<option value="'+escape(v)+'"></option>').join('')+'</datalist></label>'+
+    (unknownAvailable||filters.unknownProvider?'<label class="pa-unknown"><input type="checkbox" name="unknownProvider"'+(filters.unknownProvider?' checked':'')+'>三方与通道均未提供</label>':'')+
     '<button type="submit" class="btn primary"'+(!ctx.catalogReady()||!allowed('summary')||busy?' disabled':'')+'>'+(busy&&level==='summary'?'查询中…':'查询')+'</button></form>';
   }
   function coverage(){
    const c=result.coverage;
    const label={uncollected:'未采集',partial:'部分覆盖',complete:'已核验'}[c.state];
-   const revision=c.revisingDays>0?' · '+integer(c.revisingDays)+' 个平台币种日正在修订，展示上次核验结果':'';
-   return '<span class="pa-coverage pa-'+c.state+'">'+label+'</span><span class="pa-caption">'+integer(c.completeDays)+' / '+integer(c.expectedDays)+' 个平台币种日已核验'+revision+'</span>';
+   const notes=[integer(c.completeDays)+' / '+integer(c.expectedDays)+' 个平台币种日已核验'];
+   if(c.revisingDays>0){
+    const verified=c.state==='complete'||(c.completeDays>0&&Number.isSafeInteger(c.partialRevisingDays));
+    notes.push(integer(c.revisingDays)+(verified?' 个正在修订，展示上次核验结果':' 个正在更新，展示当前可用数据'));
+   }
+   if(c.partialRevisingDays>0)notes.push(integer(c.partialRevisingDays)+' 个正在增补，展示已有部分数据');
+   if(c.receivingDays>0)notes.push(integer(c.receivingDays)+' 个正在接收首批数据');
+   return '<span class="pa-coverage pa-'+c.state+'">'+label+'</span><span class="pa-caption">'+notes.join(' · ')+'</span>';
   }
   function summary(){
    const {rows,coverage:c}=result;
-   const detailButton=ctx.can('detail')&&c.state!=='uncollected'?act('all-orders','查看主订单'):'';
+   const awaitingFirstResult=c.receivingDays>0&&c.observedDays===0;
+   const detailButton=ctx.can('detail')&&c.state!=='uncollected'&&!awaitingFirstResult?act('all-orders','查看主订单'):'';
    let body;
    if(!rows.length){
-    const empty=c.state==='uncollected'?'所选范围尚无采集记录':result.verifiedZero===true&&c.state==='complete'?'已核验，代付尝试为 0 笔':c.revisingDays>0?'上次核验结果中暂无匹配的代付尝试':c.state==='partial'?'已采集部分暂无匹配的代付尝试':'当前筛选无匹配的代付尝试';
+    let empty='当前筛选无匹配的代付尝试';
+    if(awaitingFirstResult)empty='首批数据接收中，汇总尚未生成';
+    else if(c.state==='uncollected')empty='所选范围尚无采集记录';
+    else if(result.verifiedZero===true&&c.state==='complete')empty='已核验，代付尝试为 0 笔';
+    else if(c.state==='partial')empty='已采集部分暂无匹配的代付尝试';
+    else if(c.revisingDays>0)empty='上次核验结果中暂无匹配的代付尝试';
     body='<div class="pa-empty">'+empty+'</div>';
    }else{
-    const headers=['三方','币种','提交','成功','失败','待回调','其他','涉及主单','失败主单','自身失败率','占全部失败','成功尝试金额','失败尝试金额','去重主单金额','失败主单金额'];
+    const headers=['三方 / 源站通道','币种','提交','成功','失败','待回调','其他','涉及主单','失败主单','自身失败率','占全部失败','成功尝试金额','失败尝试金额','去重主单金额','失败主单金额'];
     if(ctx.can('detail'))headers.push('明细');
     body=table(headers,rows.map((r,index)=>{
-     const cells=[r.provider==null?'未提供三方':text(r.provider),text(r.currency),...['submitted','success','failed','pending','other','orders','failedOrders'].map(k=>integer(r[k])),percentage(r.failureRate),
+     const cells=[escape(groupName(r.provider,r.providerKind)),text(r.currency),...['submitted','success','failed','pending','other','orders','failedOrders'].map(k=>integer(r[k])),percentage(r.failureRate),
       percentage(r.failureShare)+'<small>'+integer(r.failed)+' / '+integer(r.allFailures)+'</small>',
       amount(r.successAmount,r.successAmountMissing),amount(r.failedAmount,r.failedAmountMissing),amount(r.orderAmount,r.orderAmountMissing),amount(r.failedOrderAmount,r.failedOrderAmountMissing)];
      if(ctx.can('detail'))cells.push(act('orders','查看订单',index));return cells;
     }),'按三方与币种统计');
    }
    return '<section class="pa-panel"><header><h2>三方统计</h2>'+coverage()+detailButton+'</header>'+body+
-    '<details><summary>统计口径</summary><p>按平台当地申请日统计。自身失败率 = 失败 ÷（成功 + 失败）。占全部失败比例的分母是所选日期、国家、平台及币种下全部三方的失败笔数。选择全部币种时合计失败笔数，筛选三方时分母保持一致。</p><p>每次代付分别计入尝试金额。每个三方、币种内，一笔主订单金额只计一次。同一主单可涉及多个三方。金额按币种分开展示。缺金额的合计标注缺失笔数。</p></details></section>';
+    '<details><summary>统计口径</summary><p>按平台当地申请日统计。自身失败率 = 失败 ÷（成功 + 失败）。占全部失败比例的分母是所选日期、国家、平台及币种下全部三方的失败笔数。选择全部币种时合计失败笔数，筛选三方时分母保持一致。</p><p>源站仅提供通道名称时，该名称单列为“源站通道”。按名称查询可同时查看同名三方和通道。</p><p>每次代付分别计入尝试金额。每个三方、币种内，一笔主订单金额只计一次。同一主单可涉及多个三方。金额按币种分开展示。缺金额的合计标注缺失笔数。</p></details></section>';
   }
   const pager=(offset,more)=>'<div class="pa-pager">'+act('prev','上一页',null,offset===0||busy)+'<span>第 '+(Math.floor(offset/pageSize)+1)+' 页</span>'+act('next','下一页',null,!more||busy)+'</div>';
   function detailView(){
    const isOrders=level==='orders',data=isOrders?detail.orders:detail.attempts,title=isOrders?'主订单':'逐次代付记录';
-   const subtitle=isOrders?[detail.filters.provider|| (detail.filters.unknownProvider?'未提供三方':''),detail.filters.currency].filter(Boolean).join(' · '):detail.order.orderId;
+   const subtitle=isOrders?[detail.filters.provider!=null||detail.filters.unknownProvider?groupName(detail.filters.provider,detail.filters.providerKind):'',detail.filters.currency].filter(Boolean).join(' · '):detail.order.orderId;
    let body='';
    if(data){
     if(!data.rows.length)body='<div class="pa-empty">当前范围暂无'+title+'</div>';
@@ -121,10 +159,14 @@
    if(!Object.hasOwn(filters,name)||filters[name]===value)return;
    seq++;busy=false;error='';result=null;applied=null;detail=null;level='summary';filters[name]=value;
    if(name==='unknownProvider'&&value)filters.provider='';
-   if(!['unknownProvider','provider'].includes(name)){knownProviders=[];unknownAvailable=false;filters.unknownProvider=false;}
+   if(!['unknownProvider','provider'].includes(name)){knownProviders=[];unknownAvailable=false;}
    if(['country','platformId','dateFrom','dateTo'].includes(name))knownCurrencies=[];
+   if(name==='dateFrom'||name==='dateTo')lastShortcut='';
    if(name==='country')filters.platformId='';
-   if(name==='country'||name==='platformId')filters.currency='';
+   if(name==='country'||name==='platformId'){
+    filters.currency='';
+    if(lastShortcut)choosePeriod(lastShortcut);
+   }
   }
   function filtersRequest(){
    return Object.fromEntries(Object.entries(filters).filter(([,value])=>value!==''&&value!==false).map(([key,value])=>[key,typeof value==='string'?value.trim():value]));
@@ -163,7 +205,12 @@
    const r=index==null?null:result.rows[index];
    if(index!=null&&!r)return;
    const params={...applied};
-   if(r){delete params.provider;delete params.unknownProvider;if(r.provider==null)params.unknownProvider=true;else params.provider=r.provider;params.currency=r.currency;}
+   if(r){
+    delete params.provider;delete params.unknownProvider;
+    if(r.providerKind!=null)params.providerKind=r.providerKind;
+    if(r.provider==null)params.unknownProvider=true;else params.provider=r.provider;
+    params.currency=r.currency;
+   }
    level='orders';detail={filters:params,orders:null,order:null,attempts:null};
    return read('orders',params);
   }
@@ -171,12 +218,13 @@
    const row=detail?.orders?.rows[index];if(!row||!allowed('attempts'))return;
    level='attempts';detail.order=row;detail.attempts=null;
    // A parent may fail with one provider and succeed with a different one.
-   const {provider,unknownProvider,...cohort}=detail.filters;
+   const {provider,providerKind,unknownProvider,...cohort}=detail.filters;
    detail.attemptParams={...cohort,platformId:row.platformId,runId:row.runId,orderId:row.orderId};
    return read('attempts',detail.attemptParams);
   }
   function command(name,index){
    if(!ctx.active())return;
+   if(name==='period'){choosePeriod(index);ctx.paint();return;}
    if(name==='catalog')return ctx.retryCatalog();
    if(name==='all-orders'||name==='orders')return openOrders(name==='all-orders'?null:index);
    if(name==='attempts')return openAttempts(index);
@@ -199,6 +247,10 @@
     if(!name||filters[name]===value)return;
     change(name,value);
     if(['country','platformId','unknownProvider'].includes(name)){ctx.paint();return;}
+    if(name==='dateFrom'||name==='dateTo'){
+     const active=activePeriod(referenceDay().today);
+     for(const button of form.querySelectorAll('[data-period]'))button.setAttribute('aria-pressed',String(button.dataset.period===active));
+    }
     host.querySelector('.pa-panel')?.remove();
     host.querySelector('.live-error')?.remove();
     const submit=form.querySelector('button[type=submit]');if(submit){submit.disabled=!ctx.catalogReady()||!allowed('summary');submit.textContent='查询';}
@@ -207,7 +259,7 @@
    form.onchange=edit;
    form.onsubmit=event=>{event.preventDefault();void query();};
    if(field&&Object.hasOwn(filters,field)){const next=form.elements?.namedItem(field);next?.focus({preventScroll:true});if(selection)next?.setSelectionRange(...selection);}
-   host.querySelectorAll('[data-pa-action]').forEach(button=>{button.onclick=()=>command(button.dataset.paAction,button.dataset.index==null?null:Number(button.dataset.index));});
+   host.querySelectorAll('[data-pa-action]').forEach(button=>{button.onclick=()=>command(button.dataset.paAction,button.dataset.period??(button.dataset.index==null?null:Number(button.dataset.index)));});
   }
   return {mount,html,clear,query,change,command};
  }

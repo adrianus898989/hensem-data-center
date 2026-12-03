@@ -34,6 +34,7 @@ test('scoped receiver to sealed snapshot to signed report to two-provider parent
     `);
     await db.query("select set_config('test.platform_catalog',$1,false)", [JSON.stringify(catalog)]);
     await db.exec(read('supabase/migrations/20261203105419_payout_attempts_ingest_v1.sql'));
+    await db.exec(read('supabase/migrations/20261203112627_payout_attempt_partial_publication.sql'));
     await db.exec(read('supabase/operations/payout-attempt-failures-read.sql'));
     const token = crypto.randomBytes(24).toString('hex');
     const digest = body => crypto.createHash('sha256').update(body).digest('hex');
@@ -65,14 +66,15 @@ test('scoped receiver to sealed snapshot to signed report to two-provider parent
                 {order_id:'demo-master', attempt_id:'b', provider:'BussPay', status:'success', amount:null}] };
     assert.equal((await submit(batch)).attempt_count, 2);
     assert.equal((await submit(batch)).status, 'unchanged');
-    assert.equal((await submit({action:'seal',batch_id:crypto.randomUUID(),source_order_count:1,
-      source_attempt_count:2,orders_enumerated:true,details_enumerated:true})).complete,true);
+    const revision = { run_id:crypto.randomUUID(), observed_at:'2020-01-02T07:00:00Z' };
+    await submit({...batch,...revision,batch_id:crypto.randomUUID(),attempts:[batch.attempts[1]]});
 
     await db.exec('reset role; set role authenticated');
     const context = {window:{}};
     vm.runInNewContext(read('admin-preview/live-payout-attempts.js'), context);
     const seen = [];
     const ui = context.window.HensemPayoutAttempts.create({catalog:()=>catalog.platforms,
+      periodBounds:require('./payout-attempt-period-fixture.cjs'),
       authority:()=>'assigned-fixture', active:()=>true, can:()=>true, catalogReady:()=>true,
       catalogError:()=>'', paint:()=>{}, request:async ({action,...request})=>{
         assert.equal(action,'payoutAttempts');
@@ -86,16 +88,28 @@ test('scoped receiver to sealed snapshot to signed report to two-provider parent
     ui.change('platformId',catalog.platforms[0].id);
     ui.change('provider','ArbPay');
     await ui.query();
-    assert.equal(seen[0].coverage.state,'complete');
+    assert.equal(seen[0].coverage.state,'partial');
+    assert.equal(seen[0].coverage.partialRevisingDays,1);
     assert.equal(seen[0].rows.length,1);
     assert.equal(seen[0].rows[0].failedOrders,1);
     assert.equal(seen[0].rows[0].failedAmount,null);
     assert.match(ui.html(),/500\.00/);
     await ui.command('orders',0);
+    assert.equal(seen[1].rows[0].runId,runId);
     assert.equal(seen[1].rows[0].attemptCount,2);
     await ui.command('attempts',0);
     assert.deepEqual(seen[2].rows.map(a=>a.provider),['ArbPay','BussPay']);
     assert.match(ui.html(),/ArbPay.*BussPay/s);
     assert.doesNotMatch(ui.html(),/500\.00/);
+    await db.exec('reset role; set role service_role');
+    await submit({...batch,...revision,batch_id:crypto.randomUUID(),orders:[],attempts:[batch.attempts[0]]});
+    assert.equal((await submit({...revision,action:'seal',batch_id:crypto.randomUUID(),source_order_count:1,
+      source_attempt_count:2,orders_enumerated:true,details_enumerated:true})).complete,true);
+    await db.exec('reset role; set role authenticated');
+    await ui.query();
+    assert.equal(seen.at(-1).coverage.state,'complete');
+    await ui.command('orders',0);
+    assert.equal(seen.at(-1).rows[0].runId,revision.run_id);
+    assert.equal(seen.at(-1).rows[0].attemptCount,2);
   } finally { await db.close(); }
 });

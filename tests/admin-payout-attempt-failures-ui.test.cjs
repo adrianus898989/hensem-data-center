@@ -2,6 +2,7 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const page='payout_attempt_failures';
 const root=path.join(__dirname,'..');
 const source=fs.readFileSync(path.join(root,'admin-preview/live-payout-attempts.js'),'utf8');
+const periodBounds=require('./payout-attempt-period-fixture.cjs');
 const active={mode:'owner',canView:true,permissions:[]};
 const platform={id:'11111111-1111-4111-8111-111111111111',source:'kb',sourceName:'YASH.BET',name:'YASH.BET',scopeGroup:'IN',country:'印度',timezone:'Asia/Kolkata',currency:'INR'};
 const ar={...platform,id:'22222222-2222-4222-8222-222222222222',source:'ar',sourceName:'maan',name:'MAAN.WIN'};
@@ -10,9 +11,11 @@ const order={platformId:platform.id,platform:platform.name,runId,orderId:'demo-m
 const row={provider:'ArbPay',currency:'INR',submitted:1,success:0,failed:1,pending:0,other:0,orders:1,failedOrders:1,failureRate:1,failureShare:0.2,allFailures:5,successAmount:'0',failedAmount:null,failedAmountMissing:1,orderAmount:'500.0000',failedOrderAmount:'500.0000'};
 const sample={rows:[row],providers:['ArbPay','BussPay'],currencies:['INR','USDT'],verifiedZero:false,coverage:{state:'complete',expectedDays:1,completeDays:1}};
 function fixture(overrides={}){
- const calls=[],context={window:{},Intl,Date};vm.runInNewContext(source,context);
- const options={catalog:()=>[platform,ar,{...ar,source:'lg',name:'HIDDEN_PLATFORM'}],authority:()=>'owner/1',active:()=>true,can:()=>true,
-  request:async q=>{calls.push(q);return q.operation==='summary'?sample:q.operation==='orders'?{rows:[order],hasMore:false}:{rows:[{attemptId:'try-1',status:'failed',provider:'ArbPay',amount:null,currency:'INR',failureReason:'&retry'},{attemptId:'try-2',status:'success',provider:'BussPay',amount:null,currency:'INR',bankAccount:'PRIVATE_BANK',memberName:'PRIVATE_MEMBER'}],hasMore:false};},paint(){},catalogReady:()=>true,catalogError:()=>'',...overrides};
+ const {now,...config}=overrides,calls=[];
+ const Clock=now?class extends Date{constructor(...args){super(...(args.length?args:[now]));}static now(){return Date.parse(now);}}:Date;
+ const context={window:{},Intl,Date:Clock};vm.runInNewContext(source,context);
+ const options={periodBounds,catalog:()=>[platform,ar,{...ar,source:'lg',name:'HIDDEN_PLATFORM'}],authority:()=>'owner/1',active:()=>true,can:()=>true,
+  request:async q=>{calls.push(q);return q.operation==='summary'?sample:q.operation==='orders'?{rows:[order],hasMore:false}:{rows:[{attemptId:'try-1',status:'failed',provider:'ArbPay',amount:null,currency:'INR',failureReason:'&retry'},{attemptId:'try-2',status:'success',provider:'BussPay',amount:null,currency:'INR',bankAccount:'PRIVATE_BANK',memberName:'PRIVATE_MEMBER'}],hasMore:false};},paint(){},catalogReady:()=>true,catalogError:()=>'',...config};
  const ui=context.window.HensemPayoutAttempts.create(options);ui.html();
  ui.change('dateFrom','2026-11-01');ui.change('dateTo','2026-11-01');return {ui,calls,options};
 }
@@ -20,6 +23,35 @@ function helper(file,names){
  const prefix=fs.readFileSync(path.join(__dirname,file),'utf8').split(/\ntest\(/)[0];
  return new Function('require','__dirname',prefix+';return {'+names.join(',')+'};')(require,__dirname);
 }
+const displayedDate=(html,name)=>html.match(new RegExp('name="'+name+'" required value="([^"]*)"'))[1];
+function expectPeriod(ui,from,to,highlight){
+ const html=ui.html();assert.equal(displayedDate(html,'dateFrom'),from);assert.equal(displayedDate(html,'dateTo'),to);
+ assert.deepEqual([...html.matchAll(/data-period="([^"]+)" aria-pressed="true"/g)].map(m=>m[1]),highlight?[highlight]:[]);
+}
+test('visible shortcuts follow adjacent report calendar periods, preserve filters and wait for explicit query',async()=>{
+ const {ui,calls}=fixture({now:'2028-03-01T01:00:00Z'});ui.change('country','IN');ui.change('platformId',ar.id);ui.change('currency','USDT');ui.change('unknownProvider',true);
+ for(const [id,start,end] of [['today','2028-03-01','2028-03-01'],['yesterday','2028-02-29','2028-02-29'],['before','2028-02-28','2028-02-28'],['week','2028-02-24','2028-03-01'],['month','2028-03-01','2028-03-01']]){
+  ui.command('period',id);expectPeriod(ui,start,end,id);
+ }
+ const html=ui.html();assert.match(html,/申请结束日[\s\S]*?快捷日期[\s\S]*?今天[\s\S]*?昨日[\s\S]*?前日[\s\S]*?近1周[\s\S]*?近1个月[\s\S]*?国家 \/ 地区/);assert.match(html,/本月1日至今天/);
+ ui.change('dateFrom','2028-02-26');expectPeriod(ui,'2028-02-26','2028-03-01',null);
+ ui.change('dateFrom','2028-02-29');ui.change('dateTo','2028-02-29');expectPeriod(ui,'2028-02-29','2028-02-29','yesterday');
+ assert.equal(calls.length,0);await ui.query();assert.equal(calls.length,1);
+ assert.equal(calls[0].unknownProvider,true);assert.equal(calls[0].currency,'USDT');assert.equal(calls[0].platformId,ar.id);assert.equal(calls[0].dateTo,'2028-02-29');
+ ui.change('dateFrom','2028-01-01');await ui.query();assert.equal(calls.length,1);assert.match(ui.html(),/31 个连续/);
+});
+test('selected platform or country defines the local day across New Year; mixed zones use UTC independently of catalog order',async()=>{
+ const mx={...ar,id:'44444444-4444-4444-8444-444444444444',scopeGroup:'MX',country:'墨西哥',currency:'MXN',timezone:'America/Mexico_City'};
+ for(const sites of [[mx,ar],[ar,mx]]){
+  const {ui,calls}=fixture({now:'2027-01-01T01:00:00Z',catalog:()=>sites});
+  ui.command('period','week');expectPeriod(ui,'2026-12-26','2027-01-01','week');assert.match(ui.html(),/跨时区按 UTC 选日/);
+  ui.change('country','MX');expectPeriod(ui,'2026-12-25','2026-12-31','week');assert.doesNotMatch(ui.html(),/跨时区按 UTC 选日/);
+  ui.command('period','month');expectPeriod(ui,'2026-12-01','2026-12-31','month');
+  ui.change('country','');ui.change('platformId',ar.id);expectPeriod(ui,'2027-01-01','2027-01-01','month');
+  ui.change('dateFrom','2026-12-29');ui.change('dateTo','2026-12-30');ui.change('platformId',mx.id);expectPeriod(ui,'2026-12-29','2026-12-30',null);
+  assert.equal(calls.length,0);
+ }
+});
 test('filters and provider metrics keep original denominators, unknown attempt amounts, unique parents and source precision',async()=>{
  const {ui,calls}=fixture();ui.change('country','IN');ui.change('platformId',ar.id);ui.change('provider','ArbPay');
  assert.match(ui.html(),/USDT/);assert.doesNotMatch(ui.html(),/HIDDEN_PLATFORM/);await ui.query();
@@ -35,11 +67,44 @@ test('all-provider attempts on one parent, private fields excluded and returns u
  assert.match(ui.html(),/ArbPay.*BussPay/s);assert.match(ui.html(),/&amp;retry/);assert.doesNotMatch(ui.html(),/PRIVATE_BANK|PRIVATE_MEMBER|500.00/);
  ui.command('back');assert.match(ui.html(),/demo-master/);ui.command('back');assert.match(ui.html(),/三方统计/);assert.equal(calls.length,3);
 });
+test('same-name source channels and verified providers keep separate rows, exact drilldowns and independent attempt fields',async()=>{
+ const calls=[];
+ const data={...sample,rows:[{...row,providerKind:'channel'},{...row,providerKind:'provider'}]};
+ const {ui}=fixture({request:async q=>{
+  calls.push(q);if(q.operation==='summary')return data;
+  if(q.operation==='orders')return {rows:[{...order,orderId:'master-'+q.providerKind}],hasMore:false};
+  return {rows:[{attemptId:'raw-attempt',provider:null,channel:'ArbPay'}],hasMore:false};
+ }});
+ ui.change('provider','ArbPay');await ui.query();const table=ui.html().match(/<tbody>([\s\S]*?)<\/tbody>/)[1];
+ assert.equal(calls[0].providerKind,undefined);assert.match(table,/<td>源站通道 · ArbPay<\/td>/);assert.match(table,/<td>ArbPay<\/td>/);
+ await ui.command('orders',0);assert.equal(calls[1].providerKind,'channel');assert.equal(calls[1].provider,'ArbPay');assert.match(ui.html(),/master-channel/);
+ await ui.command('attempts',0);assert.equal(calls[2].providerKind,undefined);assert.equal(calls[2].provider,undefined);assert.match(ui.html(),/<td>raw-attempt<\/td><td>—<\/td><td>ArbPay<\/td>/);
+ ui.command('back');ui.command('back');await ui.command('orders',1);assert.equal(calls[3].providerKind,'provider');assert.match(ui.html(),/master-provider/);
+});
 test('verified zero, uncollected, partial, new revision, filtered no match and omitted metadata remain distinct',async()=>{
  for(const [state,zero,revisingDays,label] of [['uncollected',false,0,'尚无采集记录'],['partial',false,0,'已采集部分'],['complete',true,0,'已核验，代付尝试为 0 笔'],['complete',false,0,'当前筛选无匹配'],['complete',false,1,'展示上次核验结果']]){
   const {ui}=fixture({request:async()=>({...sample,rows:[],verifiedZero:zero,coverage:{state,revisingDays,expectedDays:1,completeDays:state==='complete'?1:0}})});await ui.query();assert.match(ui.html(),new RegExp(label));if(!zero)assert.doesNotMatch(ui.html(),/代付尝试为 0 笔/);
  }
  const {ui}=fixture({request:async()=>({rows:[]})});await ui.query();assert.match(ui.html(),/覆盖状态不完整/);assert.doesNotMatch(ui.html(),/代付尝试为 0 笔/);
+});
+test('retained partial revisions keep their counts and both drilldowns without marking the earlier data verified',async()=>{
+ const data={...sample,coverage:{state:'partial',expectedDays:1,observedDays:1,completeDays:0,revisingDays:0,partialRevisingDays:1,receivingDays:0}};
+ const {ui}=fixture({request:async q=>q.operation==='summary'?data:q.operation==='orders'?{rows:[order],hasMore:false}:{rows:[{attemptId:'retained-attempt',provider:'ArbPay'}],hasMore:false}});
+ await ui.query();assert.match(ui.html(),/1 个正在增补，展示已有部分数据/);assert.match(ui.html(),/ArbPay/);assert.doesNotMatch(ui.html(),/展示上次核验结果/);
+ await ui.command('orders',0);assert.match(ui.html(),/demo-master/);await ui.command('attempts',0);assert.match(ui.html(),/retained-attempt/);
+ ui.command('back');ui.command('back');assert.match(ui.html(),/展示已有部分数据/);
+});
+test('in-flight first captures and mixed revisions describe exactly which earlier data is on screen',async()=>{
+ const read=async c=>{const {ui}=fixture({request:async()=>({...sample,rows:[],coverage:{state:'partial',...c}})});await ui.query();return ui.html();};
+ const receiving=await read({expectedDays:1,observedDays:0,completeDays:0,revisingDays:0,partialRevisingDays:0,receivingDays:1});
+ assert.match(receiving,/首批数据接收中，汇总尚未生成/);assert.doesNotMatch(receiving,/尚无采集记录|0 笔|暂无匹配|查看主订单/);
+ const partial=await read({expectedDays:1,observedDays:1,completeDays:0,revisingDays:0,partialRevisingDays:1,receivingDays:0});
+ assert.match(partial,/已采集部分暂无匹配/);assert.doesNotMatch(partial,/上次核验结果/);assert.match(partial,/查看主订单/);
+ const legacy=await read({expectedDays:1,observedDays:1,completeDays:0,revisingDays:1});
+ assert.match(legacy,/展示当前可用数据/);assert.doesNotMatch(legacy,/上次核验/);
+ const mixed=await read({expectedDays:4,observedDays:3,completeDays:1,revisingDays:1,partialRevisingDays:2,receivingDays:1});
+ assert.match(mixed,/1 个正在修订，展示上次核验结果/);assert.match(mixed,/2 个正在增补，展示已有部分数据/);assert.match(mixed,/1 个正在接收首批数据/);
+ assert.match(mixed,/已采集部分暂无匹配/);assert.doesNotMatch(mixed,/上次核验结果中暂无匹配/);
 });
 test('an authority or scope change removes details and suppresses late responses',async()=>{
  let auth='scope1',done,detail=true;const {ui}=fixture({authority:()=>auth,can:action=>action!=='detail'||detail,request:()=>new Promise(resolve=>done=resolve)});
@@ -62,7 +127,9 @@ test('host routes only the dedicated authenticated page to the fixed dedicated r
  for(const assigned of [true,false])await h.api.adminLiveRequest(session,q,undefined,{assigned,page});
  assert(h.calls.every(c=>c.url.endsWith('/rpc/dashboard_payout_attempt_failures')));assert.deepEqual(JSON.parse(h.calls[0].init.body),{p_page:page,p_request:{operation:'summary',dateFrom:q.dateFrom,dateTo:q.dateTo}});
  await assert.rejects(h.api.adminLiveRequest(session,q,undefined,{assigned:false,page:'overview'}),/页面无效/);
- for(const bad of [{token:'no'}, {dateTo:'2026-12-02'}, {dateTo:'2026-11-31'}, {unknownProvider:true,provider:'ArbPay'}, {operation:'attempts',orderId:'order',runId:'invalid'}])assert.throws(()=>h.api.validateAdminLiveRequest({...q,...bad}));
+ const channelOrder={...q,operation:'orders',provider:'ArbPay',providerKind:'channel'};
+ await h.api.adminLiveRequest(session,channelOrder,undefined,{assigned:true,page});assert.equal(JSON.parse(h.calls.at(-1).init.body).p_request.providerKind,'channel');
+ for(const bad of [{token:'no'}, {dateTo:'2026-12-02'}, {dateTo:'2026-11-31'}, {unknownProvider:true,provider:'ArbPay'}, {providerKind:'invalid'}, {providerKind:'unknown',provider:'ArbPay'}, {providerKind:'channel',unknownProvider:true}, {operation:'attempts',orderId:'order',runId:'invalid'}])assert.throws(()=>h.api.validateAdminLiveRequest({...q,...bad}));
  const waiting=load(),handler=bridge(waiting,{roleAccess:()=>({mode:'assigned',canView:true,permissions:[page+'.view',page+'.query']})});
- const ev=handler.event('missing_detail',{...q,operation:'orders'});ev.data.page=page;waiting.send(ev);await new Promise(resolve=>setImmediate(resolve));assert.equal(waiting.calls.length,0);assert.match(handler.replies[0].data.error,/权限/);handler.cleanup();
+ const ev=handler.event('missing_detail',channelOrder);ev.data.page=page;waiting.send(ev);await new Promise(resolve=>setImmediate(resolve));assert.equal(waiting.calls.length,0);assert.match(handler.replies[0].data.error,/权限/);handler.cleanup();
 });

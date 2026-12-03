@@ -43,11 +43,11 @@ async function order(n,id,amount,expected) {
   await db.query('insert into private.payout_attempt_orders values ($1,$2,$3,$4,$5,$6)',
     [uuid(n),id,'2026-12-01T17:00:00Z',amount,'settled',expected]);
 }
-async function attempt(n,orderId,id,provider,status,amount) {
+async function attempt(n,orderId,id,provider,status,amount,channel=provider?'rail':null) {
   await db.query(`insert into private.payout_attempts
     (run_id,order_id,attempt_id,provider,channel,sub_order_no,third_party_order_no,status,source_status,operator_name,
-     submitted_at,status_at,amount,failure_reason) values($1,$2,$3,$4,'rail','S','T',$5,'S1','agent07',$6,$6,$7,$8)`,
-    [uuid(n),orderId,id,provider,status,'2026-12-01T17:02:00Z',amount,status==='failed'?'TIMEOUT':null]);
+     submitted_at,status_at,amount,failure_reason) values($1,$2,$3,$4,$9,'S','T',$5,'S1','agent07',$6,$6,$7,$8)`,
+    [uuid(n),orderId,id,provider,status,'2026-12-01T17:02:00Z',amount,status==='failed'?'TIMEOUT':null,channel]);
 }
 before(async () => {
   await db.exec(`create schema private; create role anon; create role authenticated; create role service_role;
@@ -177,8 +177,110 @@ test('direct RPC denies legacy, revoked session, wrong page, missing grants and 
   await assert.rejects(()=>read({dateTo:'2027-01-01'}),{code:'22023'});
   await assert.rejects(()=>db.query("select private.payout_attempt_report('{}','{}')"),{code:'42501'});
   await assert.rejects(()=>db.query('select * from private.payout_attempts'),{code:'42501'});
+  await assert.rejects(()=>db.query('select * from private.payout_attempt_attribution'),{code:'42501'});
   await setting('session',false); await assert.rejects(()=>read(),{code:'42501'});
   await db.exec('reset role;set role anon');
   await assert.rejects(()=>read(),{code:'42501'});
   await db.exec('reset role;set role authenticated');
+});
+
+async function rejectIsolated(operation, expected) {
+  await db.exec('savepoint expected_error');
+  try { await assert.rejects(operation,expected); }
+  finally { await db.exec('rollback to expected_error;release expected_error'); }
+}
+
+test('channel fallback keeps equal names distinct and preserves labelled drilldowns and denominators',async()=>{
+  await asRole('owner');
+  await db.exec('begin;reset role');
+  try {
+    // JALWA-like attribution: channel and order amount exist, provider and attempt amount do not.
+    await order(101,'J-channel',222,2);
+    await attempt(101,'J-channel','first',null,'failed',null,'ArbPay');
+    await attempt(101,'J-channel','second','BussPay','success',222,'ArbPay');
+    await order(101,'J-provider',444,1);
+    await attempt(101,'J-provider','first','ArbPay','failed',444,'different-rail');
+    await db.exec('set role authenticated');
+    const scope={country:'IN',platformId:uuid(2),currency:'INR'};
+    const named=await read({...scope,provider:'ArbPay'});
+    assert.deepEqual(named.rows.map(r=>[r.provider,r.providerKind,r.failed,r.allFailures]),[
+      ['ArbPay','channel',1,7],['ArbPay','provider',1,7],
+    ]);
+    const channel=named.rows[0];
+    assert.equal(channel.failedAmount,null);
+    assert.equal(Number(channel.failedOrderAmount),222);
+    assert.equal(channel.failedAmountMissing,1);
+    assert.equal((await read({...scope,provider:'ArbPay',providerKind:'provider'})).rows[0].allFailures,7);
+    assert.deepEqual((await read({...scope,provider:'ArbPay',providerKind:'channel'})).rows,[channel]);
+    const orders=kind=>read({...scope,provider:'ArbPay',...(kind?{providerKind:kind}:{}),operation:'orders'});
+    assert.deepEqual((await orders()).rows.map(r=>r.orderId),['J-channel','J-provider']);
+    assert.deepEqual((await orders('provider')).rows.map(r=>r.orderId),['J-provider']);
+    assert.deepEqual((await orders('channel')).rows.map(r=>r.orderId),['J-channel']);
+    const full=await read({...scope,operation:'attempts',provider:'ArbPay',providerKind:'channel',
+      runId:uuid(101),orderId:'J-channel'});
+    assert.deepEqual(full.rows.map(r=>[r.provider,r.channel]),[[null,'ArbPay'],['BussPay','ArbPay']]);
+    const unknown=await read({providerKind:'unknown'});
+    assert.deepEqual(unknown.rows.map(r=>[r.providerKind,r.provider,r.submitted]),[['unknown',null,1]]);
+    await rejectIsolated(()=>read({provider:'ArbPay',providerKind:'unknown'}),{code:'22023'});
+    await rejectIsolated(()=>read({providerKind:'channel',unknownProvider:true}),{code:'22023'});
+    await rejectIsolated(()=>read({providerKind:'other'}),{code:'22023'});
+  } finally {await db.exec('rollback');}
+});
+
+test('rolling upgrade keeps an existing partial baseline visible until the new revision covers its stable keys',async()=>{
+  const localDate='2020-01-01';
+  const scope={dateFrom:localDate,dateTo:localDate,platformId:uuid(3),currency:'INR'};
+  const hash='a'.repeat(64);
+  const master=id=>({order_id:id,applied_at:localDate+'T12:00:00+05:30',amount:'12',expected_attempt_count:1});
+  const item=(id,provider)=>({order_id:id,attempt_id:'a',provider,status:'failed',amount:'12'});
+  const send=async (runNo,batchNo,ids,provider) => {
+    await db.exec('reset role');
+    const req={version:1,action:'batch',source:'YASH',country_code:'IN',platform:'YASHBET',currency:'INR',
+      local_date:localDate,observed_at:runNo===110?'2020-01-02T01:00:00Z':'2020-01-02T02:00:00Z',
+      run_id:uuid(runNo),batch_id:uuid(batchNo),orders:ids.map(master),attempts:ids.map(id=>item(id,provider))};
+    await db.query('select public.payout_attempt_ingest_v1($1,$2,$3)',[hash,'b'.repeat(64),req]);
+    await db.exec('set role authenticated');
+  };
+  await asRole('assigned');
+  await db.exec('begin;reset role');
+  try {
+    await db.exec("create table private.yash_ingest_credentials(token_hash text,expires_at timestamptz,revoked_at timestamptz)");
+    await db.query("insert into private.yash_ingest_credentials values($1,now()+interval '2 hours',null)",[hash]);
+    await send(110,201,['old-1','old-2'],'Prior');
+    // Updated reader can go live before writers upgrade, while old clients keep sending v1 payloads.
+    assert.deepEqual((await read(scope)).rows.map(r=>[r.provider,r.submitted]),[['Prior',2]]);
+    await db.exec('reset role');
+    await db.exec(file('migrations/20261203112627_payout_attempt_partial_publication.sql'));
+    await db.exec('set role authenticated');
+    assert.equal((await read(scope)).coverage.state,'partial');
+    await send(111,202,['old-1'],'Next');
+    const first=await read(scope);
+    assert.equal(first.coverage.state,'partial');
+    assert.equal(first.coverage.completeDays,0); assert.equal(first.coverage.observedDays,1);
+    assert.equal(first.coverage.partialRevisingDays,1); assert.equal(first.coverage.revisingDays,0);
+    assert.equal(first.coverage.receivingDays,0); assert.equal(first.verifiedZero,false);
+    assert.equal(Date.parse(first.coverage.servedThrough),Date.parse('2020-01-02T01:00:00Z'));
+    assert.equal(Date.parse(first.coverage.latestObservedAt),Date.parse('2020-01-02T02:00:00Z'));
+    assert.deepEqual(first.providers,['Prior']); assert.deepEqual(first.rows.map(r=>[r.provider,r.failed]),[['Prior',2]]);
+    assert.deepEqual((await read({...scope,operation:'orders'})).rows.map(r=>r.runId),[uuid(110),uuid(110)]);
+    await rejectIsolated(()=>read({...scope,operation:'attempts',runId:uuid(111),orderId:'old-1'}),{code:'42501'});
+    await send(111,203,['new-1','new-2'],'Next');
+    assert.deepEqual((await read(scope)).rows.map(r=>[r.provider,r.failed]),[['Prior',2]]);
+    await send(111,204,['old-2'],'Next');
+    const published=await read(scope);
+    assert.equal(published.coverage.state,'partial'); assert.equal(published.coverage.partialRevisingDays,0);
+    assert.equal(published.coverage.completeDays,0); assert.equal(published.verifiedZero,false);
+    assert.deepEqual(published.rows.map(r=>[r.provider,r.failed]),[['Next',4]]);
+    await rejectIsolated(()=>read({...scope,operation:'attempts',runId:uuid(110),orderId:'old-1'}),{code:'42501'});
+    assert.equal((await read({...scope,operation:'attempts',runId:uuid(111),orderId:'old-1'})).rows[0].provider,'Next');
+    // A known incoming observation with no published head still cannot certify an empty day.
+    await db.exec('reset role');
+    await db.query('update private.payout_attempt_runs set report_visible=false where id=$1',[uuid(111)]);
+    await db.exec('set role authenticated');
+    const receiving=await read(scope);
+    assert.equal(receiving.coverage.state,'partial'); assert.equal(receiving.coverage.observedDays,0);
+    assert.equal(receiving.coverage.receivingDays,1); assert.equal(receiving.coverage.servedThrough,null);
+    assert.deepEqual(receiving.providers,[]); assert.deepEqual(receiving.rows,[]); assert.equal(receiving.verifiedZero,false);
+    await rejectIsolated(()=>read({...scope,operation:'attempts',runId:uuid(111),orderId:'old-1'}),{code:'42501'});
+  } finally {await db.exec('rollback');}
 });

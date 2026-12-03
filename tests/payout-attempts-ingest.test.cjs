@@ -11,6 +11,9 @@ const token = 'test-token-only-never-a-production-key';
 const sha = s => createHash('sha256').update(s).digest('hex');
 const headers = { AR: 'X-AR-Key', NEWAR: 'X-Newar-Detail-Key', YASH: 'X-Yash-Key' };
 const env = { SUPABASE_URL: 'https://example.invalid', SUPABASE_SERVICE_ROLE_KEY: 'test-service-only' };
+const loadMigration = name => readFileSync(resolve(__dirname,'../supabase/migrations',name),'utf8');
+const intakeV1 = loadMigration('20261203105419_payout_attempts_ingest_v1.sql');
+const publicationUpgrade = loadMigration('20261203112627_payout_attempt_partial_publication.sql');
 let db, handler;
 
 function scope(source, date, overrides = {}) {
@@ -58,7 +61,7 @@ before(async () => {
     create table public.newar_detail_platforms(platform text,country_code text,currency text,timezone text,enabled boolean);
     create table private.yash_ingest_credentials(token_hash text, revoked_at timestamptz, expires_at timestamptz);
     create function private.collector_resolve_exact_route_v1(text,text,jsonb) returns jsonb language sql as
-    $$ select jsonb_build_object('routing_status',case when $3->>'platform'='ExampleAR' then 'resolved' else 'unassigned' end,
+    $$ select jsonb_build_object('routing_status',case when $3->>'platform' in ('ExampleAR','DhaniWin') then 'resolved' else 'unassigned' end,
                                  'source_system','AR','country_code','IN','timezone','Asia/Kolkata') $$;
     insert into public.newar_detail_platforms values('MAANWIN','IN','INR','Asia/Kolkata',true);
   `);
@@ -67,8 +70,8 @@ before(async () => {
   await db.query("insert into private.newar_detail_credentials values($1,$2::jsonb,false,now()+interval '1 day')",
     [sha(token),JSON.stringify([{platform:'MAANWIN',dataset:'withdraw'}])]);
   await db.query("insert into private.yash_ingest_credentials values($1,null,now()+interval '1 day')",[sha(token)]);
-  const sql = readFileSync(resolve(__dirname,'../supabase/migrations/20261203105419_payout_attempts_ingest_v1.sql'),'utf8');
-  await db.exec(sql);
+  await db.exec(intakeV1);
+  await db.exec(publicationUpgrade);
   handler = createPayoutAttemptHandler(env,async (_url,init) => {
     const {p_token_hash,p_payload_sha256,p_request}=JSON.parse(init.body);
     assert.equal(init.headers.apikey, env.SUPABASE_SERVICE_ROLE_KEY);
@@ -206,4 +209,156 @@ test('structured payment rail labels preserve their source spelling and redact p
   const stored=await rows('select provider,channel from private.payout_attempts where run_id=$1 order by attempt_id',[s.run_id]);
   const expected=['Arb-UPI','Buss-Bank Transfer',null,null,null,null,null];
   assert.deepEqual(stored,expected.map(label=>({provider:label,channel:label})));
+});
+
+async function published(s) {
+  return rows(`select id, stored_orders::int as orders, stored_attempts::int as attempts, complete
+    from private.payout_attempt_runs where (source,country_code,platform,local_date,currency)=($1,$2,$3,$4,$5)
+      and report_visible`,[s.source,s.country_code,s.platform,s.local_date,s.currency]);
+}
+
+test('a 50-order first batch cannot replace 300 published orders; promotion needs every distinct order and attempt key',async()=>{
+  const a=scope('YASH','2025-01-13'), b=scope('YASH',a.local_date,{observed_at:'2025-01-21T01:00:00Z'});
+  const originals=Array.from({length:300},(_,i)=>order(a,'orig-'+i,null));
+  const attempts=[attempt('orig-1',1,'failed','OldPay'),attempt('orig-2',1,'pending','OtherPay')];
+  const aFirst=batch(a,originals.slice(0,200),attempts);
+  await send(aFirst);
+  await send(batch(a,originals.slice(200),[]));
+  const headA=[{id:a.run_id,orders:300,attempts:2,complete:false}];
+  assert.deepEqual(await published(a),headA);
+
+  const updated={...attempts[0],status:'success',provider:'UpdatedPay'};
+  const wrongOrder=attempt('orig-3',1,'pending','OtherPay');
+  const first=batch(b,originals.slice(0,50),[updated,wrongOrder]);
+  await send(first);
+  assert.deepEqual(await published(a),headA);
+  // More than 300 business keys and equal attempt counts still miss one
+  // original parent and the original (parent,attempt) composite key.
+  await send(batch(b,originals.slice(50,250),[]));
+  await send(batch(b,[...originals.slice(250,299),order(b,'extra',0),order(b,'extra2',0)],[]));
+  assert.deepEqual(await published(a),headA);
+  // New batch IDs containing previously accepted keys cannot inflate overlap.
+  await send(batch(b,originals.slice(0,50),[updated,wrongOrder]));
+  assert.deepEqual(await published(a),headA);
+  await send(batch(b,[originals[299]],[]));
+  assert.deepEqual(await published(a),headA);
+  // Reinstall in flight to verify upgrade scripts preserve intersection counts.
+  await db.exec(publicationUpgrade);
+  assert.deepEqual(await published(a),headA);
+  await send(batch(b,[],[attempts[1]]));
+  assert.deepEqual(await published(b),[{id:b.run_id,orders:302,attempts:3,complete:false}]);
+  assert.equal((await rows('select count(*)::int n from private.payout_attempt_orders where run_id=$1',[a.run_id]))[0].n,0);
+  assert.equal((await send(aFirst)).status,'unchanged');
+  await send(batch(a,[order(a,'late',0)],[]),409);
+  assert.equal((await rows('select provider from private.payout_attempts where run_id=$1 and order_id=$2',[b.run_id,'orig-1']))[0].provider,'UpdatedPay');
+});
+
+test('a third revision replaces only unpublished staging and a verified subset or empty seal may replace the published scope',async()=>{
+  const a=scope('NEWAR','2025-01-14');
+  const b=scope('NEWAR',a.local_date,{observed_at:'2025-01-21T00:00:00Z'});
+  const c=scope('NEWAR',a.local_date,{observed_at:'2025-01-22T00:00:00Z'});
+  await send(batch(a,[order(a,'keep',0),order(a,'removed',0)],[]));
+  const small=batch(b,[order(b,'different',0)],[]);
+  await send(small);
+  await send(batch(a,[order(a,'too-late',0)],[]),409);
+  await send(batch(c,[],[attempt('no-parent',1,'failed','ExamplePay')]),409);
+  assert.equal((await rows('select count(*)::int n from private.payout_attempt_orders where run_id=$1',[b.run_id]))[0].n,1);
+  await send(batch(c,[order(c,'keep',0)],[]));
+  assert.deepEqual(await published(a),[{id:a.run_id,orders:2,attempts:0,complete:false}]);
+  assert.equal((await rows('select count(*)::int n from private.payout_attempt_orders where run_id=$1',[b.run_id]))[0].n,0);
+  assert.equal((await send(small)).status,'unchanged');
+  await send(seal(b,1,0),409);
+  await send(seal(c,1,0));
+  assert.deepEqual(await published(c),[{id:c.run_id,orders:1,attempts:0,complete:true}]);
+  const d=scope('NEWAR',a.local_date,{observed_at:'2025-01-23T00:00:00Z'});
+  await send(batch(d,[order(d,'keep',0),order(d,'second',0)],[]));
+  assert.deepEqual(await published(c),[{id:c.run_id,orders:1,attempts:0,complete:true}]);
+  const empty=scope('NEWAR',a.local_date,{observed_at:'2025-01-24T00:00:00Z'});
+  await send(seal(empty,0,0));
+  assert.deepEqual(await published(empty),[{id:empty.run_id,orders:0,attempts:0,complete:true}]);
+});
+
+test('upgrade from populated v1 keeps the prior completed or partial result and initializes existing keys once',async()=>{
+  const oldDb=new PGlite();
+  try {
+    await oldDb.exec('create role anon; create role authenticated; create role service_role; create schema private;');
+    await oldDb.exec(intakeV1);
+    const p=randomUUID(), sealed=randomUUID(), revising=randomUUID(), retired=randomUUID();
+    for(const [id,day,at,complete,superseded] of [
+      [p,'2025-01-11','2025-01-13',false,false],
+      [sealed,'2025-01-12','2025-01-13',true,false],
+      [revising,'2025-01-12','2025-01-14',false,false],
+      [retired,'2025-01-12','2025-01-12',false,true],
+    ]){
+      await oldDb.query(`insert into private.payout_attempt_runs(id,source,country_code,platform,local_date,timezone,currency,observed_at,complete,superseded)
+        values ($1,'YASH','IN','YASHBET',$2,'Asia/Kolkata','INR',$3,$4,$5)`,[id,day,at,complete,superseded]);
+      if(superseded)continue;
+      await oldDb.query("insert into private.payout_attempt_orders(run_id,order_id,applied_at) values($1,'o',now())",[id]);
+      await oldDb.query("insert into private.payout_attempts(run_id,order_id,attempt_id,status) values($1,'o','a','pending')",[id]);
+    }
+    await oldDb.exec(publicationUpgrade);
+    await oldDb.exec(publicationUpgrade);
+    const {rows:state}=await oldDb.query('select id,report_visible as shown,stored_orders::int as o,stored_attempts::int as a from private.payout_attempt_runs');
+    const stateById=new Map(state.map(({id,...s})=>[id,s]));
+    assert.deepEqual(stateById.get(p),{shown:true,o:1,a:1});
+    assert.deepEqual(stateById.get(sealed),{shown:true,o:1,a:1});
+    assert.deepEqual(stateById.get(revising),{shown:false,o:1,a:1});
+    assert.deepEqual(stateById.get(retired),{shown:false,o:0,a:0});
+  } finally {
+    await oldDb.close();
+  }
+});
+
+test('overlapping simultaneous HTTP deliveries and replayed batch IDs cannot inflate intersection counts',async()=>{
+  const a=scope('YASH','2025-01-15'),b=scope('YASH',a.local_date,{observed_at:'2025-01-21T00:00:00Z'});
+  const parents=['one','two','three'].map(id=>order(a,id,0));
+  await send(batch(a,parents,[]));
+  const left=batch(b,parents.slice(0,2),[]);
+  const overlap=batch(b,parents.slice(1),[]);
+  const responses=await Promise.all([send(left),send(overlap),send(left),send(overlap)]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),['accepted','accepted','unchanged','unchanged']);
+  assert.deepEqual(await published(b),[{id:b.run_id,orders:3,attempts:0,complete:false}]);
+  assert.equal((await rows('select baseline_orders_seen::int as matched from private.payout_attempt_runs where id=$1',[b.run_id]))[0].matched,3);
+});
+
+test('the frozen Indian NEWAR worker spelling shares exactly the native DhaniWin scope and keeps the original digest',async()=>{
+  const native='DhaniWin', alias='DHANIWIN', date='2025-01-16';
+  const narrowKey='synthetic-DhaniWin-withdraw-only-token-2025';
+  const depositKey='synthetic-DhaniWin-deposit-only-token-2025';
+  const nativeAuth={'X-Newar-Detail-Key':narrowKey};
+  await db.query("insert into public.newar_detail_platforms values($1,'IN','INR','Asia/Kolkata',true)",[native]);
+  for(const [key,dataset] of [[narrowKey,'withdraw'],[depositKey,'deposit']]){
+    await db.query("insert into private.newar_detail_credentials values($1,$2::jsonb,false,now()+interval '1 day')",
+      [sha(key),JSON.stringify([{platform:native,dataset}])]);
+  }
+
+  const s=scope('NEWAR',date,{platform:alias});
+  const first=batch(s,[order(s,'first',1)],[attempt('first',1,'failed','ExamplePay')]);
+  const ack=await send(first,200,nativeAuth);
+  assert.equal(ack.status,'accepted');
+  assert.deepEqual(await send(first,200,nativeAuth),{...ack,status:'unchanged'});
+  await send({...first,platform:native},409,nativeAuth); // same ID, deliberately different raw bytes
+  const next=batch({...s,platform:native},[order(s,'second',0)],[]);
+  await send(next,200,nativeAuth);
+  const final=seal(s,2,1);
+  const sealed=await send(final,200,nativeAuth);
+  assert.deepEqual(await send(final,200,nativeAuth),{...sealed,status:'unchanged'});
+  assert.deepEqual(await rows('select platform,complete,stored_orders::int as orders from private.payout_attempt_runs where local_date=$1',[date]),
+    [{platform:native,complete:true,orders:2}]);
+
+  // Replaying an existing receipt still checks the native withdraw grant.
+  await send(first,403);
+  await send(first,403,{'X-Newar-Detail-Key':depositKey});
+  const invalidScopes=[{country_code:'PK'},{currency:'PKR'},{platform:'dHaNiWiN'},{platform:'dhaniwin'},{platform:'MAANWIN'}];
+  for(const changes of invalidScopes){
+    await send(seal(scope('NEWAR',date,{platform:alias,...changes}),0,0),403,nativeAuth);
+  }
+
+  // Give AR its own valid native spelling to prove the exception never crosses source families.
+  const arKey='synthetic-AR-native-DhaniWin-only-token-2025';
+  await db.query("insert into public.ar_business_direct_credentials values($1,$2::jsonb,false,now()+interval '1 day')",
+    [sha(arKey),JSON.stringify([{platform:native,country_code:'IN'}])]);
+  await send(seal(scope('AR',date,{platform:alias}),0,0),403,{'X-AR-Key':arKey});
+  await send(seal(scope('AR',date,{platform:native}),0,0),200,{'X-AR-Key':arKey});
+  await send(seal(scope('YASH',date,{platform:alias}),0,0),403);
 });

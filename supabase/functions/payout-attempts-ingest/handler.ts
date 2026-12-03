@@ -282,6 +282,12 @@ export function createPayoutAttemptHandler(
       }
       const data = validatePayoutRequest(input, source);
       const sha = await digest(raw);
+      // Older NEWAR outboxes used this worker key. PostgreSQL authorizes and
+      // stores the native platform name; the receipt still identifies the bytes sent.
+      if (
+        source === "NEWAR" && data.country_code === "IN" &&
+        data.currency === "INR" && data.platform === "DHANIWIN"
+      ) data.platform = "DhaniWin";
       const key = env.SUPABASE_SERVICE_ROLE_KEY;
       const url = new URL(env.SUPABASE_URL || "");
       if (
