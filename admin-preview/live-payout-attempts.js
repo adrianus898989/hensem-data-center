@@ -38,6 +38,18 @@
  const select=(field,label,options,value)=>'<label>'+escape(label)+'<select name="'+field+'"><option value="">全部</option>'+options.map(([id,label])=>'<option value="'+escape(id)+'"'+(value===id?' selected':'')+'>'+escape(label)+'</option>').join('')+'</select></label>';
  const groupName=(provider,kind)=>provider==null?'三方与通道均未提供':kind==='channel'?'源站通道 · '+provider:provider;
  const statusLabels={success:'成功',failed:'失败',pending:'待回调',other:'其他'};
+ const parentStateLabels=new Map([
+  ['pass','审核通过'],['success','成功'],['paid','已付款'],['reject','已驳回'],['rejected','已驳回'],
+  ['cancel','已取消'],['canceled','已取消'],['cancelled','已取消'],['fail','失败'],['failed','失败'],
+  ['submitted','已提交'],['processing','处理中'],['process','处理中'],['systemprocessing','系统处理中'],['system_processing','系统处理中']
+ ]);
+ function parentState(evidence,zone){
+  if(!evidence?.state)return '未核实';
+  const raw=String(evidence.state),label=parentStateLabels.get(raw.toLowerCase());
+  const state=escape(label?label+'（'+raw+'）':raw);
+  const observed=evidence.observedAt?'采集时间（当地） '+localTime(evidence.observedAt,zone):'采集时间未提供';
+  return state+' <small>'+observed+(evidence.afterAttemptSnapshot===true?' · 晚于代付快照':'')+'</small>';
+ }
  const pageSize=30;
  function create(ctx){
   let identity='',seq=0,filters={},lastShortcut='',knownProviders=[],knownCurrencies=[],unknownAvailable=false,result=null,applied=null,detail=null,level='summary',error='',busy=false;
@@ -139,11 +151,19 @@
    let body='';
    if(data){
     if(!data.rows.length)body='<div class="pa-empty">当前范围暂无'+title+'</div>';
-    else if(isOrders)body=table(['主订单号','平台','申请时间（当地）','币种','主单金额','主单状态','代付次数','失败次数','预期次数','明细'],data.rows.map((r,i)=>[text(r.orderId),text(r.platform),localTime(r.appliedAt,r.timezone),text(r.currency),amount(r.amount),text(r.status),integer(r.attemptCount),integer(r.failedAttempts),integer(r.expectedAttempts),act('attempts','查看全部尝试',i)]),title);
+    else if(isOrders){
+     const statusHeader=data.rows.some(r=>r.source==='NEWAR')?'原提现主单状态':'主单状态';
+     body=table(['主订单号','平台','申请时间（当地）','币种','主单金额',statusHeader,'代付次数','失败次数','预期次数','明细'],data.rows.map((r,i)=>[text(r.orderId),text(r.platform),localTime(r.appliedAt,r.timezone),text(r.currency),amount(r.amount),r.source==='NEWAR'?parentState(r.parentStateEvidence,r.timezone):text(r.status),integer(r.attemptCount),integer(r.failedAttempts),integer(r.expectedAttempts),act('attempts','查看全部尝试',i)]),title);
+    }
     else body=table(['尝试标识','三方','渠道','子订单号','三方订单号','状态','源状态','操作人','提交时间（当地）','状态时间（当地）','币种','尝试金额','失败原因'],data.rows.map(r=>[text(r.attemptId),text(r.provider),text(r.channel),text(r.subOrderNo),text(r.thirdPartyOrderNo),text(statusLabels[r.status]||r.status),text(r.sourceStatus),text(r.operator),localTime(r.submittedAt,detail.order.timezone),localTime(r.statusAt,detail.order.timezone),text(r.currency),amount(r.amount),text(r.failureReason)]),title);
     body+=pager(data.offset,data.hasMore);
    }else if(busy)body='<div class="pa-empty" role="status">读取中…</div>';
-   return '<section class="pa-panel"><header>'+act('back',isOrders?'返回三方统计':'返回主订单')+'<h2>'+title+'</h2><span class="pa-caption">'+escape(subtitle)+'</span></header>'+body+'</section>';
+   let parent='';
+   if(!isOrders&&data&&(data.source??detail.order.source)==='NEWAR'){
+    const evidence=Object.hasOwn(data,'parentStateEvidence')?data.parentStateEvidence:detail.order.parentStateEvidence;
+    parent='<span class="pa-caption">原提现主单状态 '+parentState(evidence,detail.order.timezone)+'</span>';
+   }
+   return '<section class="pa-panel"><header>'+act('back',isOrders?'返回三方统计':'返回主订单')+'<h2>'+title+'</h2><span class="pa-caption">'+escape(subtitle)+'</span>'+parent+'</header>'+body+'</section>';
   }
   function html(){
    sync();
@@ -187,6 +207,10 @@
     }else{
      if(kind==='attempts'&&offset===0&&detail.order.attemptCount>0&&!r.rows.length)throw Error('该主订单的已读版本已变更，请返回并重新查询');
      detail[kind]={rows:r.rows,hasMore:r.hasMore,offset};
+     if(kind==='attempts'){
+      detail.attempts.source=r.source;
+      if(Object.hasOwn(r,'parentStateEvidence'))detail.attempts.parentStateEvidence=r.parentStateEvidence;
+     }
     }
    }catch(e){
     if(token===seq&&stamp===ctx.authority())error=e?.message||'查询失败，请重试';

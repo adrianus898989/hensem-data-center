@@ -190,6 +190,89 @@ async function rejectIsolated(operation, expected) {
   finally { await db.exec('rollback to expected_error;release expected_error'); }
 }
 
+test('NEWAR order detail attaches only a uniquely matched original withdrawal state and its observation clock',async()=>{
+  await asRole('assigned');
+  await db.exec('begin; reset role');
+  const scope={platformId:uuid(2),currency:'INR'};
+  const getOrders=()=>read({...scope,operation:'orders',orderId:'M1'});
+  const getAttempts=()=>read({...scope,operation:'attempts',runId:uuid(101),orderId:'M1'});
+  const original= 'update public.newar_detail_records set ';
+  const parent="update private.payout_attempt_orders set ";
+  const whereParent=" where run_id='"+uuid(101)+"' and order_id='M1'";
+  const captured='2026-12-02T01:31:00Z';
+  try {
+    await db.exec(`
+      create table public.newar_detail_platforms(platform text primary key,country_code text,timezone text);
+      create table public.newar_detail_records(platform text,dataset text,source_id text,order_number text,
+        currency text,amount numeric,created_at timestamptz,raw jsonb,captured_at timestamptz);
+      insert into public.newar_detail_platforms values ('MAANWIN','IN','Asia/Kolkata');
+      update private.payout_attempt_orders set applied_at='2026-11-30T18:30:00.123Z', status=null ${whereParent};
+      insert into public.newar_detail_records values ('MAANWIN','withdraw','different-source-id','M1','INR',400,
+        '2026-11-30T18:30:00.123Z','{"withdrawState":"Submitted","withdrawDisplayState":"Submitted","thirdState":3}',
+        '${captured}');
+      set role authenticated;
+    `);
+    const unchangedSummary=await read(scope);
+    async function check(label,mutation,state=null,observed=captured,later=true) {
+      await db.exec('savepoint candidate; reset role');
+      try {
+        if(mutation)await db.exec(mutation);
+        await db.exec('set role authenticated');
+        const order=(await getOrders()).rows[0];
+        const detail=await getAttempts();
+        assert.equal(order.source,'NEWAR',label);
+        assert.equal(detail.source,'NEWAR',label);
+        assert.deepEqual(detail.parentStateEvidence,order.parentStateEvidence,label);
+        if(state===null)assert.equal(detail.parentStateEvidence,null,label);
+        else {
+          const evidence=detail.parentStateEvidence;
+          assert.deepEqual(Object.keys(evidence).sort(),['afterAttemptSnapshot','observedAt','state'],label);
+          assert.equal(evidence.state,state,label);
+          assert.equal(Date.parse(evidence.observedAt),Date.parse(observed),label);
+          assert.equal(evidence.afterAttemptSnapshot,later,label);
+        }
+        assert.deepEqual(detail.rows.map(a=>a.status),Array(5).fill('failed'),label);
+      } finally {await db.exec('rollback to candidate; release candidate');}
+    }
+    await check('original has a later capture and the stored attempt status stays failed','', 'Submitted');
+    await check('earlier original capture',original+"captured_at='2026-12-01T23:00:00Z'",'Submitted','2026-12-01T23:00:00Z',false);
+    await check('same observation time',original+"captured_at='2026-12-02T01:01:00Z'",'Submitted','2026-12-02T01:01:00Z',false);
+    await check('already observed parent takes precedence',parent+"status='Pass'"+whereParent,'Pass','2026-12-02T01:01:00Z',false);
+    await check('older source with a cleaned display state',original+`raw='{"withdrawState":null,"withdrawDisplayState":"Reject"}'`,'Reject');
+    await check('exact identity but duplicate source rows (even if one lacks a state)',`insert into public.newar_detail_records
+      select platform,dataset,'second-id',order_number,currency,amount,created_at,'{}',captured_at from public.newar_detail_records`);
+    for(const [name,mutation] of [
+      ['different source country',"update public.newar_detail_platforms set country_code='PK'"],
+      ['different source timezone',"update public.newar_detail_platforms set timezone='Asia/Karachi'"],
+      ['different platform',original+"platform='Private'"], ['not a withdrawal',original+"dataset='charge'"],
+      ['different currency',original+"currency='PKR'"], ['different original amount',original+'amount=401'],
+      ['missing master amount',parent+'amount=null'+whereParent],
+      ['source id is never used as the master order number',original+"source_id='M1',order_number='other'"],
+      ['nearby millisecond',original+"created_at=created_at+interval '1 millisecond'"],
+      ['coarse timestamp has no provenance',parent+"applied_at=date_trunc('second',applied_at)"+whereParent],
+      ['exact timestamp on the wrong local date',parent+"applied_at=applied_at-interval '1 day'"+whereParent+
+        ';'+original+"created_at=created_at-interval '1 day'"],
+      ['state fields disagree',original+`raw='{"withdrawState":"Pass","withdrawDisplayState":"Reject"}'`],
+      ['unknown original enum',original+`raw='{"withdrawState":"other-value"}'`],
+      ['attempt outcome cannot supply master state',original+`raw='{"thirdState":3}'`],
+      ['malformed original state',original+`raw='{"withdrawState":17,"withdrawDisplayState":"Pass"}'`],
+      ['malformed display status',original+`raw='{"withdrawState":"Pass","withdrawDisplayState":["Pass"]}'`],
+      ['missing capture clock',original+'captured_at=null'],
+    ]) await check(name,mutation);
+    assert.deepEqual(await read(scope),unchangedSummary);
+    assert.equal((await getOrders()).rows[0].status,null);
+    assert.equal((await read({platformId:uuid(4),operation:'attempts',runId:uuid(105),orderId:'M1'})).parentStateEvidence,null);
+    assert.equal((await read({...scope,operation:'attempts',runId:uuid(101),orderId:'absent'})).parentStateEvidence,null);
+    await rejectIsolated(()=>db.query('select private.payout_attempt_parent_state($1,$2)',[uuid(101),'M1']),{code:'42501'});
+    await rejectIsolated(()=>db.query('select raw from public.newar_detail_records'),{code:'42501'});
+    await rejectIsolated(()=>read({...scope,operation:'attempts',runId:uuid(103),orderId:'M1'}),{code:'42501'});
+    await rejectIsolated(()=>read({operation:'attempts',runId:uuid(107),orderId:'secret'}),{code:'42501'});
+    await asRole('assigned',[page+'.view',page+'.query']);
+    await rejectIsolated(getOrders,{code:'42501'});
+    await rejectIsolated(getAttempts,{code:'42501'});
+  } finally {await db.exec('rollback');}
+});
+
 test('channel fallback keeps equal names distinct and preserves labelled drilldowns and denominators',async()=>{
   await asRole('owner');
   await db.exec('begin;reset role');

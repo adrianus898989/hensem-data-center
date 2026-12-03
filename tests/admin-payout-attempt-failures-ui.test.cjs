@@ -67,6 +67,33 @@ test('all-provider attempts on one parent, private fields excluded and returns u
  assert.match(ui.html(),/ArbPay.*BussPay/s);assert.match(ui.html(),/&amp;retry/);assert.doesNotMatch(ui.html(),/PRIVATE_BANK|PRIVATE_MEMBER|500.00/);
  ui.command('back');assert.match(ui.html(),/demo-master/);ui.command('back');assert.match(ui.html(),/三方统计/);assert.equal(calls.length,3);
 });
+test('NEWAR parent status and capture time are localized separately from the attempt status and amount',async()=>{
+ const parent={...order,source:'NEWAR',timezone:'Asia/Kolkata',status:null,
+  parentStateEvidence:{state:'Submitted',observedAt:'2026-12-02T04:30:00Z',afterAttemptSnapshot:false}};
+ const response={source:'NEWAR',parentStateEvidence:{state:'Pass',observedAt:'2026-12-02T06:30:00Z',afterAttemptSnapshot:true},
+  rows:[{attemptId:'failed-attempt',status:'failed',sourceStatus:'Rejected',currency:'INR',amount:null}],hasMore:false};
+ const {ui}=fixture({request:async q=>q.operation==='summary'?sample:q.operation==='orders'?{rows:[parent],hasMore:false}:response});
+ await ui.query();const summary=ui.html();assert.doesNotMatch(summary,/原提现主单状态/);
+ await ui.command('orders',0);const orders=ui.html();assert.match(orders,/原提现主单状态/);assert.match(orders,/已提交（Submitted）/);assert.match(orders,/2026-12-02 10:00:00/);assert.doesNotMatch(orders,/晚于代付快照/);
+ await ui.command('attempts',0);const attempts=ui.html();
+ assert.match(attempts,/原提现主单状态 审核通过（Pass）/);assert.match(attempts,/2026-12-02 12:00:00<\/time> · 晚于代付快照/);
+ assert.match(attempts,/<td>失败<\/td><td>Rejected<\/td>/);assert.match(attempts,/未提供/);assert.doesNotMatch(attempts,/Submitted|500\.00/);
+ ui.command('back');ui.command('back');assert.equal(ui.html(),summary);
+});
+test('unverified parent state stays unverified in lists and drilldowns, including after an earlier match',async()=>{
+ let verified=true;
+ const parent={...order,source:'NEWAR',timezone:'Asia/Kolkata',status:null};
+ const evidence={state:'Reject',observedAt:'2026-12-02T03:00:00Z',afterAttemptSnapshot:false};
+ const {ui}=fixture({request:async q=>{
+  if(q.operation==='summary')return sample;
+  if(q.operation==='orders')return {rows:[{...parent,parentStateEvidence:verified?evidence:null}],hasMore:false};
+  return {source:'NEWAR',parentStateEvidence:null,rows:[{attemptId:'pending',status:'pending'}],hasMore:false};
+ }});
+ await ui.query();await ui.command('orders',0);assert.match(ui.html(),/已驳回（Reject）/);
+ await ui.command('attempts',0);assert.match(ui.html(),/原提现主单状态 未核实/);assert.match(ui.html(),/待回调/);assert.doesNotMatch(ui.html(),/Reject|采集时间（当地）/);
+ ui.command('back');ui.command('back');verified=false;await ui.command('orders',0);
+ assert.match(ui.html(),/<td>未核实<\/td>/);assert.doesNotMatch(ui.html(),/采集时间（当地）/);
+});
 test('same-name source channels and verified providers keep separate rows, exact drilldowns and independent attempt fields',async()=>{
  const calls=[];
  const data={...sample,rows:[{...row,providerKind:'channel'},{...row,providerKind:'provider'}]};

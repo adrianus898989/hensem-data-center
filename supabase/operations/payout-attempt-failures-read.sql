@@ -11,6 +11,56 @@ create or replace view private.payout_attempt_attribution with (security_invoker
   cross join lateral (values (nullif(btrim(a.provider),''),nullif(btrim(a.channel),''))) names(provider,channel);
 revoke all on private.payout_attempt_attribution from public,anon,authenticated,service_role;
 
+-- Called only after the report has selected the account's visible run and order.
+create or replace function private.payout_attempt_parent_state(p_run_id uuid, p_order_id text)
+returns jsonb language plpgsql stable security invoker set search_path = '' as $fn$
+declare
+  parent_order record;
+  evidence jsonb;
+begin
+  select r.platform, r.country_code, r.currency, r.local_date, r.timezone, r.observed_at,
+         o.applied_at, o.amount, o.status
+    into parent_order
+    from private.payout_attempt_runs r
+    join private.payout_attempt_orders o on o.run_id=r.id
+   where r.id=p_run_id and r.source='NEWAR' and o.order_id=p_order_id;
+  if not found then return null; end if;
+  if parent_order.status is not null then
+    return jsonb_build_object('state',parent_order.status,'observedAt',parent_order.observed_at,
+                              'afterAttemptSnapshot',false);
+  end if;
+
+  -- Count identity matches before examining their status. A conflicting second
+  -- record is still ambiguous even if only one of the two has a known state.
+  with matches as materialized (
+    select n.raw->'withdrawState' as native, n.raw->'withdrawDisplayState' as display, n.captured_at
+      from public.newar_detail_platforms p
+      join public.newar_detail_records n on n.platform=p.platform
+     where p.platform=parent_order.platform and p.country_code=parent_order.country_code
+       and p.timezone=parent_order.timezone and n.dataset='withdraw' and n.order_number=p_order_id
+       and n.currency=parent_order.currency and n.amount=parent_order.amount
+       and n.created_at=parent_order.applied_at
+       and (n.created_at at time zone p.timezone)::date=parent_order.local_date
+     limit 2
+  ), source_state as (
+    select native #>> '{}' as native, display #>> '{}' as display, captured_at
+      from matches
+     where (select count(*) from matches)=1
+       and (native is null or jsonb_typeof(native) in ('null','string'))
+       and (display is null or jsonb_typeof(display) in ('null','string'))
+  )
+  select jsonb_build_object('state',coalesce(native,display),'observedAt',captured_at,
+                            'afterAttemptSnapshot',captured_at>parent_order.observed_at)
+    into evidence from source_state
+   where (native is null or display is null or native=display) and captured_at is not null
+     and lower(coalesce(native,display)) in
+       ('pass','success','paid','reject','rejected','cancel','canceled','cancelled',
+        'fail','failed','submitted','processing','process','systemprocessing','system_processing');
+  return evidence;
+end;
+$fn$;
+revoke all on function private.payout_attempt_parent_state(uuid,text) from public,anon,authenticated,service_role;
+
 -- One stable snapshot covers the selected heads, coverage, counts and drilldown.
 -- Only the authenticated wrapper below may supply the platform catalog.
 create or replace function private.payout_attempt_report(p_request jsonb, p_catalog jsonb)
@@ -110,7 +160,7 @@ begin
     select s.id,'USDT' from sites s where s.source='AR' and s.country in ('IN','VN')
     union select l.id,l.currency from latest l
   ), day_scopes as (
-    select s.id as platform_id,s.name as platform,s.country,s.timezone,c.currency,
+    select s.id as platform_id,s.name as platform,s.country,s.timezone,s.source,c.currency,
            day_from+days.n as local_date,l.run_id,l.complete,l.source_attempt_count,
            l.observed_at,l.latest_observed_at,
            l.observed_at < l.latest_observed_at as revising
@@ -194,9 +244,9 @@ begin
   end if;
   if op='orders' then
     with first_page as materialized (
-      select o.*,h.platform_id,h.platform,h.country,h.currency,h.local_date,h.timezone
+      select o.*,h.platform_id,h.platform,h.country,h.currency,h.local_date,h.timezone,h.source
       from jsonb_to_recordset(heads) as h(run_id uuid,platform_id uuid,platform text,country text,
-                                         currency text,local_date date,timezone text)
+                                         currency text,local_date date,timezone text,source text)
       join private.payout_attempt_orders o on o.run_id=h.run_id
       where (requested_order is null or o.order_id=requested_order)
         and (requested_run is null or o.run_id=requested_run)
@@ -213,7 +263,9 @@ begin
       'rows',coalesce(jsonb_agg(jsonb_build_object('runId',p.run_id,'orderId',p.order_id,
         'platformId',p.platform_id,'platform',p.platform,'country',p.country,'currency',p.currency,
         'localDate',p.local_date,'timezone',p.timezone,'appliedAt',p.applied_at,'amount',p.amount::text,
-        'status',p.status,'expectedAttempts',p.expected_attempt_count,'attemptCount',a.total,
+        'status',p.status,'source',p.source,'parentStateEvidence',case when p.source='NEWAR'
+          then private.payout_attempt_parent_state(p.run_id,p.order_id) end,
+        'expectedAttempts',p.expected_attempt_count,'attemptCount',a.total,
         'failedAttempts',a.failed) order by p.applied_at desc,p.run_id,p.order_id),'[]'::jsonb))
       into result from page p cross join lateral (
         select count(*) as total,count(*) filter(where a.status='failed') as failed
@@ -234,6 +286,9 @@ begin
         'currency',a.currency,'failureReason',a.failure_reason)
         order by a.submitted_at nulls last,a.status_at nulls last,a.attempt_id),'[]'::jsonb))
       into result from page a;
+    select result || jsonb_build_object('source',r.source,'parentStateEvidence',case when r.source='NEWAR'
+      then private.payout_attempt_parent_state(requested_run,requested_order) end)
+      into result from private.payout_attempt_runs r where r.id=requested_run;
   end if;
   return result;
 end;
