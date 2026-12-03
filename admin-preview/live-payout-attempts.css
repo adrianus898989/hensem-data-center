@@ -1,0 +1,30 @@
+.payout-attempts { color: #203b49; font-variant-numeric: tabular-nums; }
+.payout-attempts .pa-filters, .payout-attempts .pa-panel { background: #fff; border: 1px solid #cfdae0; border-radius: 8px; }
+.payout-attempts .pa-filters { display: flex; align-items: end; gap: 8px 12px; flex-wrap: wrap; padding: 10px 14px; margin: 0 0 12px; }
+.payout-attempts .pa-filters label { display: grid; gap: 4px; font-size: 12px; color: #425e6d; }
+.payout-attempts .pa-filters input, .payout-attempts .pa-filters select { font: inherit; color: #193645; border: 1px solid #bdcfd9; border-radius: 5px; background: white; min-height: 32px; width: 145px; padding: 4px 8px; box-sizing: border-box; }
+.payout-attempts .pa-filters input[name=currency] { width: 85px; }
+.payout-attempts .pa-filters .pa-unknown { display: flex; align-items: center; min-height: 32px; }
+.payout-attempts .pa-filters input[type=checkbox] { width: auto; min-height: auto; }
+.payout-attempts .pa-panel { overflow: hidden; }
+.payout-attempts .pa-panel header, .payout-attempts .pa-pager { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px; }
+.payout-attempts .pa-panel header h2 { font-size: 15px; margin: 0; }
+.payout-attempts .pa-panel header .pa-caption + button { margin-left: auto; }
+.payout-attempts .pa-caption, .payout-attempts .pa-panel details { color: #526b79; font-size: 12px; }
+.payout-attempts .pa-coverage { padding: 3px 7px; border-radius: 4px; font-size: 12px; }
+.payout-attempts .pa-uncollected { background: #edf1f4; color: #445a66; }
+.payout-attempts .pa-partial { background: #fff2d9; color: #775019; }
+.payout-attempts .pa-complete { background: #e4f3ee; color: #215c4a; }
+.payout-attempts .pa-empty { padding: 26px 14px; text-align: center; color: #526b79; }
+.payout-attempts .pa-table { max-width: 100%; overflow: auto; }
+.payout-attempts .pa-table table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.payout-attempts .pa-table :is(th,td) { padding: 8px 10px; white-space: nowrap; text-align: right; border-bottom: 1px solid #e1e8ec; }
+.payout-attempts .pa-table th { color: #415968; background: #f0f5f7; }
+.payout-attempts .pa-table :is(th,td):first-child { text-align: left; }
+.payout-attempts .pa-table td small { display: block; color: #587384; }
+.payout-attempts .pa-table td:last-child { max-width: 44ch; white-space: normal; overflow-wrap: anywhere; }
+.payout-attempts .pa-table .pa-missing { color: #715527; }
+.payout-attempts .pa-panel details { padding: 9px 14px; }
+.payout-attempts .pa-panel summary { cursor: pointer; }
+.payout-attempts .pa-panel details p { margin: 7px 0; line-height: 1.5; }
+.payout-attempts .pa-pager { justify-content: flex-end; }

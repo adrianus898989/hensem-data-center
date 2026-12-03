@@ -678,6 +678,30 @@
       ]
     },
     {
+      "id": "payout_attempt_failures",
+      "moduleId": "provider",
+      "moduleLabel": "三方通道中心",
+      "label": "三方出款失败比例",
+      "actions": [
+        {
+          "id": "view",
+          "label": "查看目录与页面"
+        },
+        {
+          "id": "query",
+          "label": "查询数据"
+        },
+        {
+          "id": "detail",
+          "label": "查看明细"
+        }
+      ],
+      "requests": [
+        "catalog",
+        "payoutAttempts"
+      ]
+    },
+    {
       "id": "provider_daily",
       "moduleId": "provider",
       "moduleLabel": "三方通道中心",
