@@ -1,6 +1,16 @@
 -- Install after the attempt intake tables and dashboard permission catalog.
 begin;
 
+-- Keep a channel-only attribution distinct from a provider with the same name.
+-- The attempt drilldown continues to expose the two original fields separately.
+create or replace view private.payout_attempt_attribution with (security_invoker=true) as
+  select a.run_id,a.order_id,a.status,a.amount,coalesce(names.provider,names.channel) as provider,
+         case when names.provider is not null then 'provider'
+              when names.channel is not null then 'channel' else 'unknown' end as provider_kind
+  from private.payout_attempts a
+  cross join lateral (values (nullif(btrim(a.provider),''),nullif(btrim(a.channel),''))) names(provider,channel);
+revoke all on private.payout_attempt_attribution from public,anon,authenticated,service_role;
+
 -- One stable snapshot covers the selected heads, coverage, counts and drilldown.
 -- Only the authenticated wrapper below may supply the platform catalog.
 create or replace function private.payout_attempt_report(p_request jsonb, p_catalog jsonb)
@@ -12,6 +22,7 @@ declare
   platform_id uuid := (p_request->>'platformId')::uuid;
   requested_run uuid := (p_request->>'runId')::uuid;
   provider_filter text := p_request->>'provider';
+  kind_filter text := p_request->>'providerKind';
   unknown_only boolean := coalesce((p_request->>'unknownProvider')::boolean, false);
   requested_order text := p_request->>'orderId';
   page_limit integer := coalesce((p_request->>'limit')::integer, 30);
@@ -26,13 +37,15 @@ begin
   if p_request is null or jsonb_typeof(p_request) <> 'object'
       or octet_length(p_request::text) > 8192
       or p_request-array['operation','dateFrom','dateTo','country','platformId','currency','provider',
-                         'unknownProvider','orderId','runId','limit','offset'] <> '{}'::jsonb
+                         'providerKind','unknownProvider','orderId','runId','limit','offset'] <> '{}'::jsonb
       or op is null or op not in ('summary','orders','attempts')
       or exists (select 1 from jsonb_each(p_request - array['unknownProvider','limit','offset']) e
                  where jsonb_typeof(e.value) not in ('string','null') or length(e.value #>> '{}') > 256
                     or (e.value #>> '{}') ~ '[[:cntrl:]]')
       or (p_request ? 'unknownProvider' and jsonb_typeof(p_request->'unknownProvider') <> 'boolean')
-      or (unknown_only and provider_filter is not null)
+      or (kind_filter is not null and kind_filter not in ('provider','channel','unknown'))
+      or (unknown_only and kind_filter is not null and kind_filter<>'unknown')
+      or ((unknown_only or kind_filter='unknown') and provider_filter is not null)
       or (p_request ? 'limit' and coalesce((p_request->'limit')::text,'') !~ '^[0-9]{1,3}$')
       or (p_request ? 'offset' and coalesce((p_request->'offset')::text,'') !~ '^[0-9]{1,10}$')
       or page_limit not between 1 and 100 or page_offset < 0
@@ -73,16 +86,24 @@ begin
   with sites as materialized (
     select * from jsonb_to_recordset(targets) as t(id uuid,name text,country text,source text,
                                                    platform text,currency text,timezone text)
-  ), latest as materialized (
-    select distinct on (s.id,r.local_date,r.currency)
-           s.id, r.id as run_id, r.local_date, r.currency, r.complete, r.source_attempt_count,
-           r.observed_at, max(r.observed_at) over w as latest_observed_at,
-           row_number() over (w order by r.observed_at desc,r.id desc) > 1 as revising
+  ), candidates as (
+    select s.id, r.id as run_id, r.local_date, r.currency, r.complete, r.source_attempt_count,
+           r.observed_at,
+           -- During the rolling upgrade a v1 row has no publication column.
+           -- Its existing head selection remains in force until v2 is installed.
+           coalesce((to_jsonb(r)->>'report_visible')::boolean, true) as published
     from sites s join private.payout_attempt_runs r
       on r.source=s.source and r.country_code=s.country and r.platform=s.platform
     where r.local_date between day_from and day_to and not r.superseded
-    window w as (partition by s.id,r.local_date,r.currency)
-    order by s.id,r.local_date,r.currency,r.complete desc,r.observed_at desc,r.id desc
+  ), latest as materialized (
+    select distinct on (id,local_date,currency)
+           id,local_date,currency,case when published then run_id end as run_id,
+           published and complete as complete,source_attempt_count,
+           case when published then observed_at end as observed_at,
+           max(observed_at) over w as latest_observed_at
+    from candidates
+    window w as (partition by id,local_date,currency)
+    order by id,local_date,currency,published desc,complete desc,observed_at desc,run_id desc
   ), currencies as (
     select s.id,s.currency from sites s where s.currency is not null
     union
@@ -91,7 +112,8 @@ begin
   ), day_scopes as (
     select s.id as platform_id,s.name as platform,s.country,s.timezone,c.currency,
            day_from+days.n as local_date,l.run_id,l.complete,l.source_attempt_count,
-           l.observed_at,l.latest_observed_at,l.revising
+           l.observed_at,l.latest_observed_at,
+           l.observed_at < l.latest_observed_at as revising
     from currencies c join sites s on s.id=c.id
     cross join generate_series(0,day_to-day_from) days(n)
     left join latest l on l.id=c.id and l.currency=c.currency and l.local_date=day_from+days.n
@@ -99,13 +121,15 @@ begin
   )
   select coalesce(jsonb_agg(to_jsonb(d)) filter (where run_id is not null),'[]'::jsonb),
          coalesce(array_agg(run_id) filter (where run_id is not null),'{}'::uuid[]),
-         jsonb_build_object('state', case when count(run_id)=0 then 'uncollected'
+         jsonb_build_object('state', case when count(latest_observed_at)=0 then 'uncollected'
                                      when count(*)=count(*) filter(where complete) then 'complete'
                                      else 'partial' end,
            'expectedDays',count(*),'observedDays',count(run_id),
            'completeDays',count(*) filter(where complete),
            'zeroDays',count(*) filter(where complete and source_attempt_count=0),
-           'revisingDays',count(*) filter(where revising),
+           'revisingDays',count(*) filter(where complete and revising),
+           'partialRevisingDays',count(*) filter(where not complete and revising),
+           'receivingDays',count(*) filter(where latest_observed_at is not null and run_id is null),
            'servedFrom',min(observed_at),'servedThrough',max(observed_at),
            'latestObservedAt',max(latest_observed_at)),
          (select coalesce(jsonb_agg(distinct currency order by currency),'[]'::jsonb) from currencies)
@@ -115,7 +139,7 @@ begin
     -- A master can hit a provider several times. Aggregate its attempts before
     -- joining its face amount, which is counted exactly once per provider.
     with matched_orders as (
-      select a.run_id,a.order_id,a.provider,
+      select a.run_id,a.order_id,a.provider,a.provider_kind,
              count(*) as submitted,
              count(*) filter(where a.status='success') as success,
              count(*) filter(where a.status='failed') as failed,
@@ -125,10 +149,10 @@ begin
              sum(a.amount) filter(where a.status='failed') as failed_amount,
              count(*) filter(where a.status='success' and a.amount is null) as missing_success,
              count(*) filter(where a.status='failed' and a.amount is null) as missing_failed
-      from private.payout_attempts a where a.run_id=any(visible_ids)
-      group by a.run_id,a.order_id,a.provider
+      from private.payout_attempt_attribution a where a.run_id=any(visible_ids)
+      group by a.run_id,a.order_id,a.provider,a.provider_kind
     ), providers as (
-      select m.provider,r.currency,
+      select m.provider,m.provider_kind,r.currency,
              sum(m.submitted) as submitted,sum(m.success) as success,sum(m.failed) as failed,
              sum(m.pending) as pending,sum(m.other) as other,
              count(*) as orders,count(*) filter(where m.failed>0) as failed_orders,
@@ -139,7 +163,7 @@ begin
              count(*) filter(where m.failed>0 and o.amount is null) as missing_failed_orders
       from matched_orders m join private.payout_attempt_orders o using(run_id,order_id)
       join private.payout_attempt_runs r on r.id=m.run_id
-      group by m.provider,r.currency
+      group by m.provider,m.provider_kind,r.currency
     ), shares as materialized (
       select p.*, sum(failed) over() as all_failures from providers p
     )
@@ -149,7 +173,7 @@ begin
       'providers',coalesce((select jsonb_agg(distinct provider order by provider) from shares where provider is not null),'[]'::jsonb),
       'unknownProviderAvailable',exists(select 1 from shares where provider is null),
       'rows',coalesce((select jsonb_agg(jsonb_build_object(
-        'provider',provider,'currency',currency,'submitted',submitted,'success',success,'failed',failed,
+        'provider',provider,'providerKind',provider_kind,'currency',currency,'submitted',submitted,'success',success,'failed',failed,
         'pending',pending,'other',other,'orders',orders,'failedOrders',failed_orders,
         'failureRate',failed/nullif(success+failed,0),'failureShare',failed/nullif(all_failures,0),
         'allFailures',all_failures,
@@ -159,8 +183,8 @@ begin
         'failedOrderAmount',case when missing_failed_orders=0 then coalesce(failed_order_amount,0)::text end,
         'successAmountMissing',missing_success,'failedAmountMissing',missing_failed,
         'orderAmountMissing',missing_orders,'failedOrderAmountMissing',missing_failed_orders)
-        order by currency,failed desc,provider nulls last) from shares
-        where (provider_filter is null or provider=provider_filter) and (not unknown_only or provider is null)
+        order by currency,failed desc,provider nulls last,provider_kind) from shares
+        where (provider_filter is null or provider=provider_filter) and (kind_filter is null or provider_kind=kind_filter) and (not unknown_only or provider is null)
       ),'[]'::jsonb)) into result;
     return result;
   end if;
@@ -176,9 +200,11 @@ begin
       join private.payout_attempt_orders o on o.run_id=h.run_id
       where (requested_order is null or o.order_id=requested_order)
         and (requested_run is null or o.run_id=requested_run)
-        and ((provider_filter is null and not unknown_only) or exists(
-          select 1 from private.payout_attempts a where a.run_id=o.run_id and a.order_id=o.order_id
-            and a.provider is not distinct from provider_filter))
+        and ((provider_filter is null and kind_filter is null and not unknown_only) or exists(
+          select 1 from private.payout_attempt_attribution a where a.run_id=o.run_id and a.order_id=o.order_id
+            and (provider_filter is null or a.provider=provider_filter)
+            and (kind_filter is null or a.provider_kind=kind_filter)
+            and (not unknown_only or a.provider is null)))
       order by o.applied_at desc,o.run_id,o.order_id limit page_limit+1 offset page_offset
     ), page as (
       select * from first_page order by applied_at desc,run_id,order_id limit page_limit

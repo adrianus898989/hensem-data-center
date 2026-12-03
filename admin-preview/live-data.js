@@ -1116,6 +1116,7 @@
   let navigationBatch=0,navigationRevision=0,renderingPage=false,localPaginationPaint=false,localPaginationViewport=null;
   const payoutAttempts=window.HensemPayoutAttempts?.create({
    catalog:()=>L.catalog.filter(displayPlatformAllowed),catalogReady:()=>L.catalogReady,catalogError:()=>L.catalogError,retryCatalog:()=>initializeLiveData(),
+   periodBounds:reportPeriodBounds,
    authority:pageReadAuthority,can:action=>roleAllowed(payoutAttemptsPage,action),active:()=>state.page===payoutAttemptsPage,
    request:q=>foregroundRequest(q),paint:()=>{if(state.page===payoutAttemptsPage)render()}
   });
