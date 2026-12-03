@@ -1,0 +1,209 @@
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID, createHash } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+const { resolve } = require('node:path');
+const { PGlite } = require('@electric-sql/pglite');
+const { loadTs } = require('./load-typescript.cjs');
+const { createPayoutAttemptHandler } = loadTs(resolve(__dirname,'../supabase/functions/payout-attempts-ingest/handler.ts'));
+
+const token = 'test-token-only-never-a-production-key';
+const sha = s => createHash('sha256').update(s).digest('hex');
+const headers = { AR: 'X-AR-Key', NEWAR: 'X-Newar-Detail-Key', YASH: 'X-Yash-Key' };
+const env = { SUPABASE_URL: 'https://example.invalid', SUPABASE_SERVICE_ROLE_KEY: 'test-service-only' };
+let db, handler;
+
+function scope(source, date, overrides = {}) {
+  return {
+    version: 1, source, country_code: 'IN', currency: 'INR',
+    platform: { AR: 'ExampleAR', NEWAR: 'MAANWIN', YASH: 'YASHBET' }[source],
+    local_date: date, observed_at: '2025-01-20T00:00:00Z', run_id: randomUUID(), ...overrides,
+  };
+}
+function batch(s, orders, attempts) {
+  return { ...s, action: 'batch', batch_id: randomUUID(), orders, attempts };
+}
+function seal(s, orders, attempts) {
+  return { ...s, action: 'seal', batch_id: randomUUID(), source_order_count: orders,
+    source_attempt_count: attempts, orders_enumerated: true, details_enumerated: true };
+}
+function order(s,id,n) {
+  return { order_id:id, applied_at: s.local_date + 'T00:01:00+05:30', amount:'500.00',
+    status: '已结算', expected_attempt_count:n };
+}
+function attempt(id,n,status,provider) {
+  return { order_id:id, attempt_id:'try-'+n, status, provider, channel:'UPI', amount:'500.00' };
+}
+function request(body, extraHeaders) {
+  const raw = JSON.stringify(body);
+  return new Request('https://example.invalid/functions/v1/payout-attempts-ingest', {
+    method:'POST',headers: { 'Content-Type':'application/json', [headers[body.source]]:token, ...extraHeaders },body:raw,
+  });
+}
+async function send(body, expectedStatus = 200, extraHeaders) {
+  const response = await handler(request(body,extraHeaders));
+  const result = await response.json();
+  assert.equal(response.status, expectedStatus, JSON.stringify(result));
+  if(expectedStatus === 200) assert.equal(result.payload_sha256,sha(JSON.stringify(body)));
+  return result;
+}
+async function rows(sql, values = []) { return (await db.query(sql,values)).rows; }
+before(async () => {
+  db = new PGlite();
+  await db.exec(`
+    create role anon; create role authenticated; create role service_role;
+    create schema private; grant usage on schema private to service_role;
+    create table public.ar_business_direct_credentials (token_hash text, allowed_scopes jsonb, revoked boolean, expires_at timestamptz);
+    create table private.newar_detail_credentials (like public.ar_business_direct_credentials including all);
+    create table public.newar_detail_platforms(platform text,country_code text,currency text,timezone text,enabled boolean);
+    create table private.yash_ingest_credentials(token_hash text, revoked_at timestamptz, expires_at timestamptz);
+    create function private.collector_resolve_exact_route_v1(text,text,jsonb) returns jsonb language sql as
+    $$ select jsonb_build_object('routing_status',case when $3->>'platform'='ExampleAR' then 'resolved' else 'unassigned' end,
+                                 'source_system','AR','country_code','IN','timezone','Asia/Kolkata') $$;
+    insert into public.newar_detail_platforms values('MAANWIN','IN','INR','Asia/Kolkata',true);
+  `);
+  await db.query("insert into public.ar_business_direct_credentials values($1,$2::jsonb,false,now()+interval '1 day')",
+    [sha(token),JSON.stringify([{platform:'ExampleAR',country_code:'IN'},{platform:'UnboundAR',country_code:'IN'}])]);
+  await db.query("insert into private.newar_detail_credentials values($1,$2::jsonb,false,now()+interval '1 day')",
+    [sha(token),JSON.stringify([{platform:'MAANWIN',dataset:'withdraw'}])]);
+  await db.query("insert into private.yash_ingest_credentials values($1,null,now()+interval '1 day')",[sha(token)]);
+  const sql = readFileSync(resolve(__dirname,'../supabase/migrations/20261203105419_payout_attempts_ingest_v1.sql'),'utf8');
+  await db.exec(sql);
+  handler = createPayoutAttemptHandler(env,async (_url,init) => {
+    const {p_token_hash,p_payload_sha256,p_request}=JSON.parse(init.body);
+    assert.equal(init.headers.apikey, env.SUPABASE_SERVICE_ROLE_KEY);
+    assert.equal(init.headers.Authorization, 'Bearer '+env.SUPABASE_SERVICE_ROLE_KEY);
+    try {
+      const ack = await db.transaction(async tx => {
+        await tx.exec('set local role service_role');
+        const result=await tx.query('select public.payout_attempt_ingest_v1($1,$2,$3::jsonb) as ack',
+          [p_token_hash,p_payload_sha256,JSON.stringify(p_request)]);
+        return result.rows[0].ack;
+      });
+      return Response.json(ack);
+    } catch(e) {
+      return Response.json({code:e.code,message:e.message},{status:400});
+    }
+  });
+});
+after(async()=>{await db?.close();});
+
+test('duplicate transmissions and overlapping batches count five distinct failed attempts for one synthetic MAANWIN order',async()=>{
+  const s=scope('NEWAR','2025-01-01');
+  const a=Array.from({length:5},(_,i)=>attempt('main',i,'failed','ExamplePay'));
+  const first=batch(s,[order(s,'main',5)],a.slice(0,2));
+  assert.equal((await send(first)).status,'accepted');
+  assert.equal((await send(first)).status,'unchanged');
+  await send({...first,attempts:[a[1]]},409);
+  await send(batch(s,[],a.slice(1,3)));
+  await send(seal(s,1,5),409);
+  await send(batch(s,[],a.slice(3)));
+  const sealed=seal(s,1,5);
+  const ack=await send(sealed);
+  assert.deepEqual([ack.complete,ack.order_count,ack.attempt_count],[true,1,5]);
+  assert.equal((await send(sealed)).status,'unchanged');
+  assert.deepEqual(await rows('select count(*)::int as failures, count(distinct order_id)::int as orders from private.payout_attempts where run_id=$1 and status=$2',[s.run_id,'failed']),[{failures:5,orders:1}]);
+});
+
+test('one synthetic YASH INR 500 order retains distinct ArbPay failure and BussPay success and their denominations',async()=>{
+  const s=scope('YASH','2025-01-02');
+  await send(batch(s,[order(s,'y-main',2)],[{...attempt('y-main',1,'failed','ArbPay'),channel:'Arb-UPI'},attempt('y-main',2,'success','BussPay')]));
+  await send(seal(s,1,2));
+  assert.deepEqual(await rows('select provider,status,amount::int,channel from private.payout_attempts where run_id=$1 order by attempt_id',[s.run_id]),[
+    {provider:'ArbPay',status:'failed',amount:500,channel:'Arb-UPI'},
+    {provider:'BussPay',status:'success',amount:500,channel:'UPI'},
+  ]);
+  assert.equal((await rows('select sum(amount)::int as total from private.payout_attempt_orders where run_id=$1',[s.run_id]))[0].total,500);
+});
+
+test('unknown, verified no-attempt parent, a genuinely empty day and an open local day stay distinct',async()=>{
+  const s=scope('AR','2025-01-03');
+  await send(batch(s,[order(s,'unknown',null)],[]));
+  await send(seal(s,1,0),409);
+  const verified=scope('AR','2025-01-04');
+  await send(batch(verified,[order(verified,'zero',0)],[]));
+  assert.equal((await send(seal(verified,1,0))).complete,true);
+  assert.equal((await send(seal(scope('AR','2025-01-04',{currency:'USDT'}),0,0))).complete,true);
+  await send(seal(scope('AR','2025-01-20'),0,0),422);
+  const wrongDay=scope('YASH','2025-01-06');
+  await send(batch(wrongDay,[{...order(wrongDay,'tz',0),applied_at:'2025-01-06T23:00:00Z'}],[]),422);
+});
+
+test('new observations retire stale content and preserve exact old acknowledgements after data replacement',async()=>{
+  const s=scope('YASH','2025-01-07');
+  const orig=batch(s,[order(s,'original',1)],[attempt('original',1,'pending','ExamplePay')]);
+  await send(orig);await send(seal(s,1,1));
+  const s2=scope('YASH',s.local_date,{observed_at:'2025-01-21T00:00:00Z'});
+  await send(batch(s2,[order(s2,'new',0)],[]));
+  assert.equal((await rows('select count(*)::int n from private.payout_attempt_orders where run_id=$1',[s.run_id]))[0].n,1);
+  const s3=scope('YASH',s.local_date,{observed_at:'2025-01-22T00:00:00Z'});
+  const partial=batch(s3,[order(s3,'latest',0)],[]);
+  await send(partial);
+  await send(batch(s2,[order(s2,'late',0)],[]),409);
+  assert.equal((await rows('select count(*)::int n from private.payout_attempt_orders where run_id=$1',[s2.run_id]))[0].n,0);
+  await send(seal(s3,1,0));
+  assert.equal((await send(orig)).status,'unchanged');
+  assert.equal((await rows('select count(*)::int n from private.payout_attempts where run_id=$1',[s.run_id]))[0].n,0);
+  await send(seal(scope('YASH',s.local_date,{observed_at:'2025-01-19T00:00:00Z'}),0,0),409);
+  assert.equal((await rows('select count(*)::int n from private.payout_attempt_runs where local_date=$1 and not superseded',[s.local_date]))[0].n,1);
+});
+
+test('scope comes from the validated native credential; public roles cannot use the internal writer',async()=>{
+  const s=scope('YASH','2025-01-08');
+  await send(seal({...s,platform:'OtherSite'},0,0),403);
+  await send(seal({...s,currency:'USD'},0,0),403);
+  await send(seal(s,0,0),401,{'X-Yash-Key':'invalid-but-long-enough-for-test-token'});
+  await send(seal(s,0,0),401,{'X-AR-Key':token});
+  await send(seal(scope('AR',s.local_date,{platform:'UnboundAR'}),0,0),403);
+  await send(seal(scope('NEWAR',s.local_date,{country_code:'VN'}),0,0),403);
+  for(const role of ['anon','authenticated','service_role']){
+    const [priv]=await rows("select has_function_privilege($1,'public.payout_attempt_ingest_v1(text,text,jsonb)','execute') as writer,has_table_privilege($1,'private.payout_attempt_orders','select') as exposed",[role]);
+    assert.equal(priv.writer,role==='service_role');
+    assert.equal(priv.exposed,false);
+  }
+});
+
+test('raw private fields are rejected, unstructured reasons and personal text are excluded; decimal strings and null stay distinct',async()=>{
+  const s=scope('YASH','2025-01-09');
+  const o=order(s,'private',1), a=attempt('private',1,'failed','ExamplePay');
+  await send(batch(s,[{...o,bankAccount:'synthetic-account'}],[a]),422);
+  await send(batch(s,[o],[{...a,amount:'500.000000001'}]),422);
+  await send(batch(s,[o],[{...a,amount:500}]),422);
+  await send(batch(s,[{...o,amount:null}],[{...a,amount:'0',failure_reason:'send to example@example.invalid',operator_name:'unknown@example.invalid'}]));
+  assert.deepEqual(await rows('select a.amount::int as amount, a.failure_reason, a.operator_name,o.amount as parent_amount from private.payout_attempts a join private.payout_attempt_orders o using(run_id,order_id) where run_id=$1',[s.run_id]),[{amount:0,failure_reason:null,operator_name:null,parent_amount:null}]);
+});
+
+test('failed child-parent or immutable-field validation rolls back the whole transaction',async()=>{
+  const s=scope('NEWAR','2025-01-10');
+  const o=order(s,'x',1), a=attempt('x',1,'pending','ExamplePay');
+  await send(batch(s,[o],[attempt('absent',1,'failed','ExamplePay')]),409);
+  assert.equal((await rows('select count(*)::int as n from private.payout_attempt_runs where id=$1',[s.run_id]))[0].n,0);
+  await send(batch(s,[o],[a]));
+  await send(batch(s,[order(s,'rolled-back',0)],[{...a,status:'success'}]),409);
+  await send(batch(s,[{...o,amount:'333.33'}],[]),409);
+  assert.equal((await rows('select count(*)::int as n from private.payout_attempt_orders where run_id=$1',[s.run_id]))[0].n,1);
+});
+
+test('a storage HTTP 200 with the wrong receipt cannot advance delivery',async()=>{
+  const s=scope('YASH','2025-01-11');
+  const wrongAck=createPayoutAttemptHandler(env,async()=>Response.json({ok:true,status:'accepted'}));
+  const resp=await wrongAck(request(seal(s,0,0)));
+  assert.equal(resp.status,503);
+  const large=batch(s,Array.from({length:201},(_,i)=>order(s,'item'+i,0)),[]);
+  await send(large,422);
+  const body=JSON.stringify({unused:'x'.repeat(1024*1024)});
+  const oversized=await handler(new Request('https://example.invalid',{
+    method:'POST',headers:{'X-Yash-Key':token,'Content-Type':'application/json'},body,
+  }));
+  assert.equal(oversized.status,413);
+});
+
+test('structured payment rail labels preserve their source spelling and redact private content next to a rail',async()=>{
+  const s=scope('YASH','2025-01-12');
+  const labels=['Arb-UPI','Buss-Bank Transfer','Acme123456789-UPI','account-UPI','UPI person@example.invalid','4444 5555 6666 7777','UPI 000-000-0000'];
+  const attempts=labels.map((label,i)=>({...attempt('rails',i,'pending',label),channel:label}));
+  await send(batch(s,[order(s,'rails',labels.length)],attempts));
+  const stored=await rows('select provider,channel from private.payout_attempts where run_id=$1 order by attempt_id',[s.run_id]);
+  const expected=['Arb-UPI','Buss-Bank Transfer',null,null,null,null,null];
+  assert.deepEqual(stored,expected.map(label=>({provider:label,channel:label})));
+});

@@ -9,3 +9,7 @@ verify_jwt = false
 [functions.ar-order-ingest]
 # Existing scoped X-AR-Key validation and RPC credential checks remain active.
 verify_jwt = false
+
+[functions.payout-attempts-ingest]
+# Source credentials and the exact platform grant are checked in the write transaction.
+verify_jwt = false

@@ -1,0 +1,184 @@
+const { after, before, test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { PGlite } = require('@electric-sql/pglite');
+
+const db = new PGlite();
+const file = name => fs.readFileSync(path.join(__dirname, '..', 'supabase', name), 'utf8');
+const uuid = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0');
+const page = 'payout_attempt_failures';
+const base = {operation:'summary',dateFrom:'2026-12-01',dateTo:'2026-12-01'};
+const perms = ['view','query','detail'].map(action => page + '.' + action);
+const allSites = [
+  ['ar','IN','A','INR'], ['newar','IN','MAANWIN','INR'], ['kb','IN','YASH.BET','INR'],
+  ['ar','VN','V','VND'], ['newar','IN','Private','INR'], ['kb','IN','OtherKB','INR'],
+].map(([source,scopeGroup,sourceName,currency], i) => ({
+  id:uuid(i+1), source, scopeGroup, sourceName, currency,
+  name:sourceName==='MAANWIN'?'MAAN.WIN':sourceName,
+  timezone:scopeGroup==='VN'?'Asia/Ho_Chi_Minh':'Asia/Kolkata',
+}));
+
+async function setting(name, value) {
+  await db.query('select set_config($1,$2,false)', ['fixture.'+name, JSON.stringify(value)]);
+}
+async function asRole(mode, permissions=perms) {
+  await setting('access',{mode,canView:true,permissions});
+  await setting('session',true);
+  await setting('catalog',{platforms:allSites.slice(0,4)});
+}
+async function read(params={}, pageId=page) {
+  const { rows } = await db.query('select public.dashboard_payout_attempt_failures($1,$2) as data',
+    [pageId, JSON.stringify({...base,...params})]);
+  return rows[0].data;
+}
+async function run(n,source,platform,currency,complete,observed,orders,attempts,country='IN',superseded=false) {
+  await db.query(`insert into private.payout_attempt_runs
+    (id,source,country_code,platform,local_date,timezone,currency,observed_at,source_order_count,source_attempt_count,complete,superseded)
+    values ($1,$2,$3,$4,'2026-12-01',$5,$6,$7,$8,$9,$10,$11)`,
+    [uuid(n),source,country,platform,country==='IN'?'Asia/Kolkata':'Asia/Ho_Chi_Minh',currency,
+     '2026-12-02T'+observed+':00Z', orders,attempts,complete,superseded]);
+}
+async function order(n,id,amount,expected) {
+  await db.query('insert into private.payout_attempt_orders values ($1,$2,$3,$4,$5,$6)',
+    [uuid(n),id,'2026-12-01T17:00:00Z',amount,'settled',expected]);
+}
+async function attempt(n,orderId,id,provider,status,amount) {
+  await db.query(`insert into private.payout_attempts
+    (run_id,order_id,attempt_id,provider,channel,sub_order_no,third_party_order_no,status,source_status,operator_name,
+     submitted_at,status_at,amount,failure_reason) values($1,$2,$3,$4,'rail','S','T',$5,'S1','agent07',$6,$6,$7,$8)`,
+    [uuid(n),orderId,id,provider,status,'2026-12-01T17:02:00Z',amount,status==='failed'?'TIMEOUT':null]);
+}
+before(async () => {
+  await db.exec(`create schema private; create role anon; create role authenticated; create role service_role;
+    grant usage on schema private to authenticated;
+    create function private.application_current_session_allowed(text) returns boolean language sql as
+      $$ select current_setting('fixture.session',true)::boolean $$;
+    create function private.dashboard_role_access() returns jsonb language sql as
+      $$ select current_setting('fixture.access',true)::jsonb $$;
+    create function private.dashboard_role_catalog() returns jsonb language sql as
+      $$ select '{"pages":[{"id":"payout_attempt_failures","requests":["catalog","payoutAttempts"]}]}'::jsonb $$;
+    create function public.dashboard_admin_live_query(jsonb) returns jsonb language plpgsql as $$
+      begin if current_setting('fixture.access')::jsonb->>'mode'<>'owner' or $1<>'{"action":"catalog"}' then
+        raise exception 'wrong_legacy_catalog'; end if; return current_setting('fixture.catalog')::jsonb; end $$;
+    create function public.dashboard_admin_execute(text,jsonb) returns jsonb language plpgsql as $$
+      begin if current_setting('fixture.access')::jsonb->>'mode'<>'assigned' or $1<>'payout_attempt_failures'
+        or $2<>'{"action":"catalog"}' then raise exception 'wrong_signed_catalog'; end if;
+        return current_setting('fixture.catalog')::jsonb; end $$;`);
+  await db.exec(file('migrations/20261203105419_payout_attempts_ingest_v1.sql'));
+  await db.exec(file('operations/payout-attempt-failures-read.sql'));
+  // A complete version, one later unfinished replacement, an older retired head.
+  await run(101,'NEWAR','MAANWIN','INR',true,'01:01',1,5);
+  await order(101,'M1',400,5);
+  for(let i=1;i<=5;i++) await attempt(101,'M1','M'+i,'PayA','failed',400);
+  await run(102,'NEWAR','MAANWIN','INR',false,'02:01',null,null);
+  await order(102,'M2',15,null);
+  await run(103,'NEWAR','MAANWIN','INR',true,'00:01',8,2,'IN',true);
+  await run(104,'YASH','YASHBET','INR',true,'01:02',2,2);
+  await order(104,'Y1',500,2);
+  await order(104,'Y0',700,0);
+  await attempt(104,'Y1','01','ArbPay','failed',500);
+  await attempt(104,'Y1','02','BussPay','success',500);
+  await run(105,'AR','V','VND',false,'01:03',null,null,'VN');
+  await order(105,'M1',null,4);
+  await attempt(105,'M1','1','PayA','failed',null);
+  await attempt(105,'M1','2','PayA','success',0);
+  await attempt(105,'M1','3','PayA','pending',200);
+  await attempt(105,'M1','4',null,'other',null);
+  await run(106,'AR','A','INR',true,'01:04',0,0);
+  await run(107,'NEWAR','Private','INR',true,'01:05',1,1);
+  await order(107,'secret',999,1);
+  await attempt(107,'secret','1','PrivateProvider','failed',999);
+  await db.exec('set role authenticated');
+});
+after(async () => { await db.close(); });
+
+test('retry counts, denominators across currencies, separate amounts and stable revision selection', async () => {
+  await asRole('assigned');
+  const out = await read();
+  assert.deepEqual(out.providers,['ArbPay','BussPay','PayA']);
+  assert.deepEqual(out.currencies,['INR','USDT','VND']);
+  assert.equal(out.coverage.state,'partial');
+  assert.equal(out.coverage.revisingDays,1);
+  assert.equal(out.coverage.expectedDays,6);
+  assert.equal(out.coverage.observedDays,4);
+  assert.equal(out.coverage.completeDays,3);
+  const main = out.rows.find(r => r.provider==='PayA' && r.currency==='INR');
+  assert.equal(main.failed,5); assert.equal(main.failureRate,1); assert.equal(main.allFailures,7);
+  assert.ok(Math.abs(main.failureShare-5/7)<1e-12);
+  assert.equal(Number(main.failedAmount),2000); assert.equal(main.failedOrders,1);
+  assert.equal(Number(main.failedOrderAmount),400); assert.equal(main.orders,1);
+  const narrowed=await read({provider:'PayA'});
+  assert.deepEqual(narrowed.rows, out.rows.filter(r=>r.provider==='PayA'));
+  const vnd=narrowed.rows.find(r=>r.currency==='VND');
+  assert.equal(vnd.failureRate,0.5); assert.equal(vnd.pending,1);
+  assert.equal(vnd.failedAmount,null); assert.equal(vnd.failedAmountMissing,1);
+  assert.equal(vnd.failedOrderAmount,null); assert.equal(vnd.orderAmountMissing,1);
+  assert.equal(Number(vnd.successAmount),0);
+  assert.equal((await read({currency:'INR',provider:'PayA'})).rows[0].allFailures,6);
+  const unknown=await read({unknownProvider:true});
+  assert.equal(unknown.unknownProviderAvailable,true);
+  assert.deepEqual(unknown.rows.map(r=>[r.provider,r.other,r.failureRate]),[[null,1,null]]);
+  const rev=await read({platformId:uuid(2),operation:'orders'});
+  assert.deepEqual(rev.rows.map(r=>r.orderId),['M1']);
+});
+
+test('missing, partially covered, verified empty and absent provider remain distinct', async () => {
+  await asRole('owner');
+  const empty=await read({platformId:uuid(1),currency:'INR'});
+  assert.equal(empty.coverage.state,'complete');
+  assert.equal(empty.coverage.zeroDays,1);
+  assert.equal(empty.verifiedZero,true);
+  assert.deepEqual(empty.rows,[]);
+  const noUSDT=await read({platformId:uuid(1),currency:'USDT'});
+  assert.equal(noUSDT.coverage.state,'uncollected');
+  assert.equal(noUSDT.coverage.expectedDays,1);
+  assert.equal(noUSDT.verifiedZero,false);
+  const pending=await read({platformId:uuid(4),currency:'VND'});
+  assert.equal(pending.coverage.state,'partial'); assert.equal(pending.verifiedZero,false);
+  const noProvider=await read({platformId:uuid(3),provider:'Unknown',currency:'INR'});
+  assert.equal(noProvider.coverage.state,'complete');
+  assert.equal(noProvider.verifiedZero,false); assert.deepEqual(noProvider.rows,[]);
+  const range=await read({platformId:uuid(1),currency:'INR',dateTo:'2026-12-02'});
+  assert.equal(range.coverage.state,'partial'); assert.equal(range.coverage.expectedDays,2);
+});
+
+test('drilldown preserves all retry providers, master identities, empty orders, stable pages and allowed fields',async()=>{
+  await asRole('assigned');
+  const filters={platformId:uuid(3),provider:'ArbPay'};
+  const masters=await read({...filters,operation:'orders'});
+  assert.equal(masters.hasMore,false);
+  assert.deepEqual(masters.rows.map(r=>[r.orderId,r.attemptCount,r.failedAttempts]),[['Y1',2,1]]);
+  const all=await read({platformId:uuid(3),operation:'orders',limit:1});
+  assert.equal(all.hasMore,true);assert.equal(all.rows[0].orderId,'Y0');
+  const next=await read({platformId:uuid(3),operation:'orders',limit:1,offset:1});
+  assert.equal(next.hasMore,false);assert.equal(next.rows[0].orderId,'Y1');
+  const args={...filters,operation:'attempts',runId:uuid(104),orderId:'Y1'};
+  const detail=await read(args);
+  assert.deepEqual(detail.rows.map(r=>[r.provider,r.status,Number(r.amount)]),
+    [['ArbPay','failed',500],['BussPay','success',500]]);
+  assert.deepEqual(Object.keys(detail.rows[0]).sort(),
+    ['attemptId','provider','channel','subOrderNo','thirdPartyOrderNo','status','sourceStatus','operator',
+     'submittedAt','statusAt','amount','currency','failureReason'].sort());
+  assert.equal((await read({...args,limit:1})).hasMore,true);
+  assert.equal((await read({...args,limit:1,offset:1})).rows[0].provider,'BussPay');
+});
+
+test('direct RPC denies legacy, revoked session, wrong page, missing grants and guessed/superseded runs',async()=>{
+  await asRole('legacy'); await assert.rejects(()=>read(),{code:'42501'});
+  await asRole('assigned',[page+'.view']); await assert.rejects(()=>read(),{code:'42501'});
+  await asRole('assigned',[page+'.view',page+'.query']);
+  await assert.rejects(()=>read({operation:'orders'}),{code:'42501'});
+  await asRole('assigned');
+  await assert.rejects(()=>read({},'overview'),{code:'42501'});
+  await assert.rejects(()=>read({platformId:uuid(5)}),{code:'42501'});
+  for (const n of [107,102,103]) await assert.rejects(()=>read({operation:'attempts',runId:uuid(n),orderId:'M1'}),{code:'42501'});
+  await assert.rejects(()=>read({operation:'attempts',runId:uuid(104),orderId:'Y1',dateFrom:'2026-12-02',dateTo:'2026-12-02'}),{code:'42501'});
+  await assert.rejects(()=>read({dateTo:'2027-01-01'}),{code:'22023'});
+  await assert.rejects(()=>db.query("select private.payout_attempt_report('{}','{}')"),{code:'42501'});
+  await assert.rejects(()=>db.query('select * from private.payout_attempts'),{code:'42501'});
+  await setting('session',false); await assert.rejects(()=>read(),{code:'42501'});
+  await db.exec('reset role;set role anon');
+  await assert.rejects(()=>read(),{code:'42501'});
+  await db.exec('reset role;set role authenticated');
+});
