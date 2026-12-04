@@ -35,6 +35,7 @@ test('scoped receiver to sealed snapshot to signed report to two-provider parent
     await db.query("select set_config('test.platform_catalog',$1,false)", [JSON.stringify(catalog)]);
     await db.exec(read('supabase/migrations/20261203105419_payout_attempts_ingest_v1.sql'));
     await db.exec(read('supabase/migrations/20261203112627_payout_attempt_partial_publication.sql'));
+    await db.exec(read('supabase/admin-live-provider-aliases.sql'));
     await db.exec(read('supabase/operations/payout-attempt-failures-read.sql'));
     const token = crypto.randomBytes(24).toString('hex');
     const digest = body => crypto.createHash('sha256').update(body).digest('hex');

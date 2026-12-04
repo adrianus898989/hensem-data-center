@@ -57,7 +57,7 @@ function ui(handler, options={}) {
   const draw = () => {stateIndex = refIndex = effectIndex = 0; return mod.exports.default({session,manualQuery:options.manualQuery,active:options.active,refreshVersion:options.refreshVersion,onDirectoryChanged:options.onDirectoryChanged});};
   function dialog() {return nodes(draw()).find(node => node.type === AccountEditorDialog);}
   function form() {return nodes(dialog()).find(node => node.type === 'form');}
-  function filterRoot() {return nodes(draw()).find(node => node.props?.className === 'wo-account-filters');}
+  function filterRoot() {return nodes(draw()).find(node => node.props?.className?.split(/\s+/).includes('wo-account-filters'));}
   function field(root, label, type) {const parent = nodes(root).find(node => node.type === 'label' && text(node).startsWith(label)); assert(parent, 'label ' + label); const node = nodes(parent).find(node => node.type === type); assert(node, label + ' ' + type); return node;}
   function button(label, root = draw()) {const node = nodes(root).find(node => node.type === 'button' && text(node) === label); assert(node, 'button ' + label); return node;}
   function visibleUsers() {return nodes(draw()).filter(node => node.type === 'tr').slice(1).map(row => text(nodes(row).find(node => node.type === 'td')));}

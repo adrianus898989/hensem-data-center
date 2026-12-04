@@ -1,0 +1,89 @@
+/* Shared by embedded operational searches and the account management pages. */
+:is(.owner-preview-account-page,body.live-admin) :is(.m8-query-inline,.m8-directory-search) {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+:is(.owner-preview-account-page,body.live-admin) .m8-query-inline {
+  padding: 10px 14px;
+  background: #fff;
+  border: 1px solid #d4e0e5;
+  border-radius: 8px;
+}
+:is(.owner-preview-account-page,body.live-admin) .m8-query-inline > :is(label,.live-field,.admin-search-field) {
+  display: flex;
+  flex: 1 1 140px;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  color: #526875;
+  font-size: 11px;
+}
+:is(.owner-preview-account-page,body.live-admin) .m8-query-inline > label:has(input[type="checkbox"]) {
+  flex: 0 1 auto;
+  flex-direction: row;
+  align-items: center;
+}
+:is(.owner-preview-account-page,body.live-admin) :is(.m8-query-inline,.m8-directory-search) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]),select) {
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 35px;
+  padding: 4px 8px;
+  background-color: #fff;
+  border: 1px solid #c3d2db;
+  border-radius: 6px;
+  color: #253b48;
+  font-family: inherit;
+  font-size: 13px;
+}
+:is(.owner-preview-account-page,body.live-admin) .m8-query-inline :is(label,.admin-search-field,.live-field) > :is(input:not([type="checkbox"]),select) { width: 100%; }
+:is(.owner-preview-account-page,body.live-admin) .m8-directory-search > input { flex: 1 1 9rem; }
+:is(.owner-preview-account-page,body.live-admin) :is(.m8-query-inline,.m8-directory-search) > button {
+  box-sizing: border-box;
+  min-height: 35px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 13px;
+}
+:is(.owner-preview-account-page,body.live-admin) :is(.m8-query-inline,.m8-directory-search) :is(input,select,button):focus-visible {
+  outline: 2px solid #096a80;
+  outline-offset: 2px;
+}
+@media (max-width: 760px) {
+  :is(.owner-preview-account-page,body.live-admin) .m8-query-inline { padding: 8px 12px; gap: 8px; }
+}
+
+/* Use the same native single-select menu in reporting and account searches. */
+@supports selector(select::picker-icon) {
+  :is(
+    html[data-m8-light-pilot="1"]:root body :is(.live-field,.live-filters,.wo-filter-grid,.live-pager,.daily-toolbar,.config-filters,.filterbar,.m8-query-inline,.m8-directory-search),
+    .owner-preview-account-page :is(.m8-query-inline,.m8-directory-search)
+  ) select:not([multiple]):not([size]) {
+    appearance: base-select;
+    align-items: center;
+    padding: 4px 9px;
+
+    &::picker(select) {
+      appearance: base-select;
+      color: var(--lp-ink, #203548);
+      background: #fff;
+      border: 1px solid var(--lp-line, #d2dce2);
+      border-radius: 8px;
+      padding: 4px;
+      margin-block: 4px;
+      max-height: min(300px, 65vh);
+      box-shadow: 0 8px 22px #1d3d501c;
+    }
+    & option { min-height: 30px; border-radius: 4px; padding: 5px 8px; font: inherit; }
+    & option:checked { background: var(--lp-selection, #e1f1f3); color: var(--lp-accent-strong, #07576a); }
+    & option:disabled { color: #687984; }
+    &::picker-icon { color: var(--lp-muted, #526778); font-size: 10px; }
+  }
+}

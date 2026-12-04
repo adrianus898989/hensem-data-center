@@ -35,7 +35,8 @@
    rows.map(row=>'<tr>'+row.map(cell=>'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
  }
  const act=(name,label,index,disabled=false)=>'<button type="button" class="btn" data-pa-action="'+name+'"'+(index==null?'':' data-index="'+index+'"')+(disabled?' disabled':'')+'>'+escape(label)+'</button>';
- const select=(field,label,options,value)=>'<label>'+escape(label)+'<select name="'+field+'"><option value="">全部</option>'+options.map(([id,label])=>'<option value="'+escape(id)+'"'+(value===id?' selected':'')+'>'+escape(label)+'</option>').join('')+'</select></label>';
+ const field=(name,label,control)=>'<div class="live-field"><label for="pa-'+name+'">'+escape(label)+'</label>'+control+'</div>';
+ const select=(name,label,options,value)=>field(name,label,'<select id="pa-'+name+'" name="'+name+'"><option value="">全部</option>'+options.map(([id,label])=>'<option value="'+escape(id)+'"'+(value===id?' selected':'')+'>'+escape(label)+'</option>').join('')+'</select>');
  const groupName=(provider,kind)=>provider==null?'三方与通道均未提供':kind==='channel'?'源站通道 · '+provider:provider;
  const statusLabels={success:'成功',failed:'失败',pending:'待回调',other:'其他'};
  const parentStateLabels=new Map([
@@ -77,9 +78,9 @@
    change('dateFrom',range.dateFrom);change('dateTo',range.dateTo);lastShortcut=mode;
   }
   function shortcuts(){
-   const {today,zone,note}=referenceDay(),active=activePeriod(today);
+   const {today,zone}=referenceDay(),active=activePeriod(today);
    const buttons=periods.map(([id,label])=>'<button type="button" class="btn" data-pa-action="period" data-period="'+id+'" aria-pressed="'+(id===active)+'" title="'+escape((id==='month'?'本月1日至今天 · ':id==='week'?'含今天共7天 · ':'')+zone)+'">'+label+'</button>');
-   return '<div class="pa-date-shortcuts" role="group" aria-label="快捷日期">'+buttons.join('')+(note?'<small>'+note+'</small>':'')+'</div>';
+   return '<div class="live-date-shortcuts" role="group" aria-label="快捷日期">'+buttons.join('')+'</div>';
   }
   function sync(){
    const current=ctx.authority();
@@ -98,16 +99,23 @@
    const applicable=platforms.filter(p=>!filters.platformId||p.id===filters.platformId);
    const currencies=new Set([...knownCurrencies,...applicable.map(p=>p.currency).filter(Boolean)]);
    if(applicable.some(p=>String(p.source).toLowerCase()==='ar'&&['IN','VN'].includes(group(p))))currencies.add('USDT');
-   const date=(key,label)=>'<label>'+label+'<input type="date" name="'+key+'" required value="'+escape(filters[key])+'"></label>';
-   return '<form class="pa-filters"><div class="pa-date-set">'+date('dateFrom','申请起始日')+date('dateTo','申请结束日')+shortcuts()+'</div>'+
-    select('country','国家 / 地区',countries,filters.country)+select('platformId','平台',platforms.map(p=>[p.id,p.name]).sort((a,b)=>sort(a[1],b[1])),filters.platformId)+
-    '<label>币种<input name="currency" list="pa-currencies" maxlength="12" placeholder="全部" value="'+escape(filters.currency)+'"><datalist id="pa-currencies">'+[...currencies].sort(sort).map(c=>'<option value="'+escape(c)+'"></option>').join('')+'</datalist></label>'+
-    '<label>三方 / 通道<input '+(filters.unknownProvider?'disabled ':'')+'name="provider" maxlength="256" placeholder="全部" list="pa-providers" value="'+escape(filters.provider)+'"><datalist id="pa-providers">'+knownProviders.map(v=>'<option value="'+escape(v)+'"></option>').join('')+'</datalist></label>'+
-    (unknownAvailable||filters.unknownProvider?'<label class="pa-unknown"><input type="checkbox" name="unknownProvider"'+(filters.unknownProvider?' checked':'')+'>三方与通道均未提供</label>':'')+
-    '<button type="submit" class="btn primary"'+(!ctx.catalogReady()||!allowed('summary')||busy?' disabled':'')+'>'+(busy&&level==='summary'?'查询中…':'查询')+'</button></form>';
+   const date=(key,label)=>'<label class="live-metric-endpoint"><span>'+label+'</span><input type="date" name="'+key+'" required value="'+escape(filters[key])+'"></label>';
+   const suggestions=(id,values)=>'<datalist id="'+id+'">'+values.map(v=>'<option value="'+escape(v)+'"></option>').join('')+'</datalist>';
+   const {zone,note}=referenceDay();
+   const unavailable=!ctx.catalogReady()||!allowed('summary')||busy;
+   const scope=select('country','国家 / 地区',countries,filters.country)+select('platformId','商户（平台）',platforms.map(p=>[p.id,p.name]).sort((a,b)=>sort(a[1],b[1])),filters.platformId)+
+    field('currency','币种','<input id="pa-currency" name="currency" list="pa-currencies" maxlength="12" placeholder="全部" value="'+escape(filters.currency)+'">'+suggestions('pa-currencies',[...currencies].sort(sort)))+
+    field('provider','三方 / 通道','<input id="pa-provider" '+(filters.unknownProvider?'disabled ':'')+'name="provider" maxlength="256" placeholder="全部" list="pa-providers" value="'+escape(filters.provider)+'">'+suggestions('pa-providers',knownProviders))+
+    (unknownAvailable||filters.unknownProvider?'<label class="pa-unknown"><input type="checkbox" name="unknownProvider"'+(filters.unknownProvider?' checked':'')+'>三方与通道均未提供</label>':'');
+   return '<div class="report-filter-host"><form class="pa-filters live-filters live-business-filters" aria-label="三方出款失败比例筛选">'+
+    '<div class="live-filter-fields">'+scope+'</div>'+
+    '<div class="live-metric-windows"><div class="live-metric-window">'+date('dateFrom','申请起始日')+date('dateTo','申请结束日')+'</div><small class="live-metric-zone">'+escape(note||zone)+'</small></div>'+
+    shortcuts()+'<div class="live-actions live-query-actions"><button type="button" data-pa-query class="btn primary"'+(unavailable?' disabled':'')+'>'+(busy&&level==='summary'?'查询中…':'查询')+'</button>'+
+    act('refresh','刷新',null,unavailable||!applied)+act('reset','重置')+'</div></form></div>';
   }
   function coverage(){
    const c=result.coverage;
+   if(c.expectedDays===0)return '';
    const label={uncollected:'未采集',partial:'部分覆盖',complete:'已核验'}[c.state];
    const notes=[integer(c.completeDays)+' / '+integer(c.expectedDays)+' 个平台币种日已核验'];
    if(c.revisingDays>0){
@@ -121,16 +129,17 @@
   function summary(){
    const {rows,coverage:c}=result;
    const awaitingFirstResult=c.receivingDays>0&&c.observedDays===0;
-   const detailButton=ctx.can('detail')&&c.state!=='uncollected'&&!awaitingFirstResult?act('all-orders','查看主订单'):'';
+   const detailButton=ctx.can('detail')&&c.expectedDays>0&&c.state!=='uncollected'&&!awaitingFirstResult?act('all-orders','查看主订单'):'';
    let body;
    if(!rows.length){
     let empty='当前筛选无匹配的代付尝试';
-    if(awaitingFirstResult)empty='首批数据接收中，汇总尚未生成';
-    else if(c.state==='uncollected')empty='所选范围尚无采集记录';
-    else if(result.verifiedZero===true&&c.state==='complete')empty='已核验，代付尝试为 0 笔';
+    if(c.expectedDays===0)empty='所选范围没有可查询的平台或币种';
+    else if(awaitingFirstResult)empty='首批数据接收中，汇总尚未生成';
+    else if(c.state==='uncollected')empty='所选范围暂无已核实的代付明细，暂无法计算失败率。';
+    else if(result.verifiedZero===true&&c.state==='complete')empty='已核验，代付尝试为 0 笔，失败率不适用。';
     else if(c.state==='partial')empty='已采集部分暂无匹配的代付尝试';
     else if(c.revisingDays>0)empty='上次核验结果中暂无匹配的代付尝试';
-    body='<div class="pa-empty">'+empty+'</div>';
+    body='<div class="pa-empty" role="status">'+empty+'</div>';
    }else{
     const headers=['三方 / 源站通道','币种','提交','成功','失败','待回调','其他','涉及主单','失败主单','自身失败率','占全部失败','成功尝试金额','失败尝试金额','去重主单金额','失败主单金额'];
     if(ctx.can('detail'))headers.push('明细');
@@ -165,15 +174,22 @@
    }
    return '<section class="pa-panel"><header>'+act('back',isOrders?'返回三方统计':'返回主订单')+'<h2>'+title+'</h2><span class="pa-caption">'+escape(subtitle)+'</span>'+parent+'</header>'+body+'</section>';
   }
+  function results(){
+   if(ctx.catalogError())return '<div class="pa-panel pa-empty" role="alert">平台目录读取失败 '+act('catalog','重试')+'</div>';
+   if(!ctx.catalogReady())return '<div class="pa-panel pa-empty" role="status">正在读取平台目录…</div>';
+   const failure=error?'<div class="pa-panel pa-empty" role="alert">'+escape(error)+' '+act('retry','重试')+'</div>':'';
+   if(level!=='summary')return failure+detailView();
+   if(failure)return failure;
+   if(busy)return '<div class="pa-panel pa-empty" role="status">正在查询代付明细…</div>';
+   if(result)return summary();
+   return '<div class="pa-panel pa-empty" role="status">点击「查询」查看所选范围的代付明细。</div>';
+  }
   function html(){
    sync();
-   if(!ctx.can('view'))return '';
+   if(!ctx.can('view'))return '<div class="live-status" role="status">当前账号没有此页面的查看权限。</div>';
    if(!ctx.can('query'))return '<div class="live-status">当前账号仅有页面查看权限。</div>';
    if(level!=='summary'&&!allowed(level)){detail=null;level='summary';}
-   return '<div class="payout-attempts">'+filterPanel()+
-    (ctx.catalogError()?'<div class="live-status live-error">平台目录读取失败 '+act('catalog','重试')+'</div>':'')+
-    (error?'<div class="live-status live-error" role="alert">'+escape(error)+' '+act('retry','重试')+'</div>':'')+
-    (level!=='summary'?detailView():result?summary():'')+'</div>';
+   return '<div class="payout-attempts">'+filterPanel()+'<div class="pa-results">'+results()+'</div></div>';
   }
   function change(name,value){
    if(!Object.hasOwn(filters,name)||filters[name]===value)return;
@@ -213,11 +229,12 @@
      }
     }
    }catch(e){
-    if(token===seq&&stamp===ctx.authority())error=e?.message||'查询失败，请重试';
+    if(token===seq&&stamp===ctx.authority())error=e?.message?'查询失败（'+e.message+'）':'查询失败';
    }finally{if(token===seq){busy=false;if(ctx.active())ctx.paint();}}
   }
   function query(){
    sync();
+   if(!ctx.active()||!allowed('summary')||!ctx.catalogReady()||ctx.catalogError()||busy)return;
    const params=filtersRequest(),from=Date.parse(params.dateFrom),to=Date.parse(params.dateTo);
    if(params.currency)params.currency=params.currency.toUpperCase();
    if(!Number.isFinite(from)||!Number.isFinite(to)||to<from||to-from>30*86400000){error='请选择 1 至 31 个连续的当地日';ctx.paint();return;}
@@ -248,6 +265,8 @@
   }
   function command(name,index){
    if(!ctx.active())return;
+   if(name==='reset'){clear();sync();ctx.paint();return;}
+   if(name==='refresh'&&applied&&!busy&&allowed('summary'))return query();
    if(name==='period'){choosePeriod(index);ctx.paint();return;}
    if(name==='catalog')return ctx.retryCatalog();
    if(name==='all-orders'||name==='orders')return openOrders(name==='all-orders'?null:index);
@@ -275,15 +294,28 @@
      const active=activePeriod(referenceDay().today);
      for(const button of form.querySelectorAll('[data-period]'))button.setAttribute('aria-pressed',String(button.dataset.period===active));
     }
-    host.querySelector('.pa-panel')?.remove();
-    host.querySelector('.live-error')?.remove();
-    const submit=form.querySelector('button[type=submit]');if(submit){submit.disabled=!ctx.catalogReady()||!allowed('summary');submit.textContent='查询';}
+    host.querySelector('.pa-results').innerHTML=results();
+    if(queryButton){queryButton.disabled=!ctx.catalogReady()||!allowed('summary');queryButton.textContent='查询';}
+    const refresh=form.querySelector('[data-pa-action="refresh"]');if(refresh)refresh.disabled=true;
    }
    form.oninput=edit;
    form.onchange=edit;
-   form.onsubmit=event=>{event.preventDefault();void query();};
+   const queryButton=form.querySelector('[data-pa-query]');
+   function runQuery(){if(!busy&&form.reportValidity())void query();}
+   if(queryButton)queryButton.onclick=runQuery;
+   form.onsubmit=event=>{event.preventDefault();runQuery();};
+   form.onkeydown=event=>{
+    if(event.key!=='Enter'||event.defaultPrevented||event.repeat||event.isComposing||event.keyCode===229||
+       event.ctrlKey||event.altKey||event.metaKey||event.shiftKey||event.target.tagName!=='INPUT'||
+       !['text','date','search'].includes(event.target.type))return;
+    event.preventDefault();runQuery();
+   };
    if(field&&Object.hasOwn(filters,field)){const next=form.elements?.namedItem(field);next?.focus({preventScroll:true});if(selection)next?.setSelectionRange(...selection);}
-   host.querySelectorAll('[data-pa-action]').forEach(button=>{button.onclick=()=>command(button.dataset.paAction,button.dataset.period??(button.dataset.index==null?null:Number(button.dataset.index)));});
+   const panel=host.querySelector('.payout-attempts');
+   if(panel)panel.onclick=event=>{
+    const button=event.target.closest('[data-pa-action]');
+    if(button&&!button.disabled)command(button.dataset.paAction,button.dataset.period??(button.dataset.index==null?null:Number(button.dataset.index)));
+   };
   }
   return {mount,html,clear,query,change,command};
  }

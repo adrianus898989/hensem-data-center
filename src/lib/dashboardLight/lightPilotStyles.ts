@@ -1,6 +1,5 @@
 // The marker is applied only to a verified, authorized dashboard document.
 const page = 'html[data-m8-light-pilot="1"]:root body';
-const filterSelect = `${page} :is(.live-field,.live-filters,.wo-filter-grid,.live-pager,.daily-toolbar,.config-filters,.filterbar) select:not([multiple]):not([size])`;
 
 export const LIGHT_PILOT_STYLES = `
 html[data-m8-light-pilot="1"] { color-scheme: light; }
@@ -292,17 +291,4 @@ ${page} .btn[aria-busy=true]::before {
 @keyframes lp-turn {to {transform: rotate(360deg)}}
 @media (prefers-reduced-motion:reduce) { ${page} .btn[aria-busy=true]::before { animation: none; } }
 
-/* Customizable native select retains user-agent semantics, typeahead and keyboard selection. */
-@supports(appearance:base-select) and selector(::picker(select)) {
-  ${filterSelect}, ${filterSelect}::picker(select) { appearance:base-select; }
-  ${filterSelect} { align-items: center; padding: 4px 9px; }
-  ${filterSelect}::picker(select) {
-    color: var(--lp-ink); background: #fff; border: 1px solid var(--lp-line); border-radius: 8px;
-    padding: 4px; margin-block: 4px; max-height: min(300px,65vh); box-shadow: 0 8px 22px #1d3d501c;
-  }
-  ${filterSelect} option { min-height: 30px; border-radius: 4px; padding: 5px 8px; font: inherit; }
-  ${filterSelect} option:checked { background: var(--lp-selection); color: var(--lp-accent-strong); }
-  ${filterSelect} option:disabled { color: #687984; }
-  ${filterSelect}::picker-icon { color: var(--lp-muted); font-size: 10px; }
-}
 `;

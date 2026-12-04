@@ -4,7 +4,9 @@ begin;
 -- Keep a channel-only attribution distinct from a provider with the same name.
 -- The attempt drilldown continues to expose the two original fields separately.
 create or replace view private.payout_attempt_attribution with (security_invoker=true) as
-  select a.run_id,a.order_id,a.status,a.amount,coalesce(names.provider,names.channel) as provider,
+  select a.run_id,a.order_id,a.status,a.amount,
+         coalesce(private.dashboard_global_exact_provider_alias(coalesce(names.provider,names.channel)),
+                  names.provider,names.channel) as provider,
          case when names.provider is not null then 'provider'
               when names.channel is not null then 'channel' else 'unknown' end as provider_kind
   from private.payout_attempts a
@@ -71,7 +73,7 @@ declare
   day_to date;
   platform_id uuid := (p_request->>'platformId')::uuid;
   requested_run uuid := (p_request->>'runId')::uuid;
-  provider_filter text := p_request->>'provider';
+  provider_filter text := coalesce(private.dashboard_global_exact_provider_alias(p_request->>'provider'),p_request->>'provider');
   kind_filter text := p_request->>'providerKind';
   unknown_only boolean := coalesce((p_request->>'unknownProvider')::boolean, false);
   requested_order text := p_request->>'orderId';

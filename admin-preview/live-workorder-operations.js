@@ -47,7 +47,7 @@
   const isIndia=country=>['印度','IN','INDIA'].includes(String(country||'').toUpperCase());
   const option=(v,l,selected)=>'<option value="'+E(v)+'" '+(v===selected?'selected':'')+'>'+E(l)+'</option>';
   function select(label,key,items,all=true){const s=state();if(key==='country'){items=items.filter(([value])=>root.HensemLiveReportData?.countrySelectable?.(value)!==false);if(!items.some(([value])=>value===s.draft.country))items=[['','请选择国家'],...items];}return '<label class="live-field"><span>'+label+'</span><select aria-label="'+label+'" onchange="workorderOperationsSet(\''+key+'\',this.value)">'+(all?option('','全部',s.draft[key]):'')+items.map(([v,l])=>option(v,l,s.draft[key])).join('')+'</select></label>';}
-  function input(label,key,type='search'){const s=state();return '<label class="live-field"><span>'+label+'</span><input aria-label="'+label+'" type="'+type+'" '+(type==='number'?'min="0" step="any"':'maxlength="200"')+' value="'+E(s.draft[key])+'" oninput="workorderOperationsSet(\''+key+'\',this.value,false)"></label>';}
+  function input(label,key,type='search'){const s=state();return '<label class="live-field'+(type==='date'?' live-metric-endpoint':'')+'"><span>'+label+'</span><input aria-label="'+label+'" type="'+type+'" '+(type==='number'?'min="0" step="any"':'maxlength="200"')+' value="'+E(s.draft[key])+'" '+(type==='date'?'onchange="workorderOperationsSet(\''+key+'\',this.value)" ':'')+'oninput="workorderOperationsSet(\''+key+'\',this.value,false)"></label>';}
   const displayAllowed=p=>root.HensemLiveReportData?.displayAllowed?.(p)!==false;
   const businessCatalog=()=>L.catalog.filter(displayAllowed);
   const hiddenNative=country=>L.catalog.filter(p=>p.country===country&&!displayAllowed(p));
@@ -136,20 +136,49 @@
   const workorderPlatforms=(draft,result,committed)=>[...new Set([...businessCatalog().filter(p=>p.country===draft.country&&(!draft.team||teamName(p)===draft.team)&&matchesSource(p,draft.source)).map(p=>p.name),...(!draft.team&&!draft.source&&committed?.country===draft.country?result?.platforms||[]:[])].filter(name=>name&&visiblePlatformName(name,draft.country)))];
   function filters(){
    const s=state(),view=viewFor(page()),countries=[...new Set(businessCatalog().map(r=>r.country).filter(Boolean))],platforms=page()==='workorders'?workorderPlatforms(s.draft,s.result,s.filters):[...new Set([...(s.result?.platforms||[]),...(view==='workload'&&s.filters?.country===s.draft.country?s.portalResult?.platforms||[]:[]),...businessCatalog().filter(r=>r.country===s.draft.country).map(r=>r.name)].filter(name=>name&&visiblePlatformName(name,s.draft.country)))];
-   const basis=view==='logs'||view==='workload'?'操作':isReconciliation(s)?'提交':s.draft.dateBasis==='operation'?'处理':'提交';
+   const basis=depositActive()?'提交':view==='logs'||view==='workload'?'操作':isReconciliation(s)?'提交':s.draft.dateBasis==='operation'?'处理':'提交';
+   const country=select('国家 / 地区','country',countries.map(v=>[v,v]),false);
+   const platform=select('平台','platform',platforms.map(v=>[v,v]));
+   const team=view==='records'?select('团队','team',authorizedTeams().map(v=>[v,v])):'';
+   const issue=()=>select('工单业务','issueKind',[['deposit','存款'],['withdraw','提款']]);
+   const status=()=>select('工单状态','statusCode',Object.entries(statusNames));
+   const orders=input('工单号','workorderNo')+input('支付订单号','orderNo');
+   const dates='<div class="wo-filter-dates live-metric-windows"><div class="live-metric-window">'+input(basis+'开始日期','from','date')+input(basis+'结束日期','to','date')+'</div></div>';
    if(depositActive()){
-    const primary=select('团队','team',authorizedTeams().map(v=>[v,v]))+select('国家 / 地区','country',countries.map(v=>[v,v]),false)+select('来源系统','source',depositSources)+select('平台','platform',platforms.map(v=>[v,v]))+
-     select('工单状态','statusCode',Object.entries(statusNames))+'<div class="wo-filter-dates">'+input('提交开始日期','from','date')+input('提交结束日期','to','date')+'</div>'+input('工单号','workorderNo')+input('支付订单号','orderNo');
-    return filterForm(primary,isIndia(s.draft.country)?input('工单 UTR','utr'):'',true);
+    const fields=team+country+select('来源系统','source',depositSources)+platform+status()+orders;
+    return filterForm(fields,dates,isIndia(s.draft.country)?input('工单 UTR','utr'):'',true);
    }
-   const common=view==='records'?select('团队','team',authorizedTeams().map(v=>[v,v]))+select('国家 / 地区','country',countries.map(v=>[v,v]),false)+select('平台','platform',platforms.map(v=>[v,v]))+select('工单业务','issueKind',[['deposit','存款'],['withdraw','提款']])+select('工单状态','statusCode',Object.entries(statusNames))+'<div class="wo-filter-dates">'+input(basis+'开始日期','from','date')+input(basis+'结束日期','to','date')+'</div>'+input('工单号','workorderNo')+input('支付订单号','orderNo'):(view==='logs'?select('国家 / 地区','country',countries.map(v=>[v,v]),false)+select('平台','platform',platforms.map(v=>[v,v]))+input('操作员工','operator')+select('操作类型','action',Object.entries(logActions))+input('操作开始日期','from','date')+input('操作结束日期','to','date')+input('支付订单号','orderNo')+input('工单号','workorderNo'):select('国家 / 地区','country',countries.map(v=>[v,v]),false)+select('平台','platform',platforms.map(v=>[v,v]))+(view==='workload'?input('操作员','operator'):input('工单号','workorderNo'))+input('支付订单号','orderNo')+input(basis+'开始日期','from','date')+input(basis+'结束日期','to','date')+(view==='workload'?(isIndia(s.draft.country)?input('UTR','utr'):''):select('登记核对','registrationStatus',isReconciliation(s)?[['missing','未登记未成功'],['matched','已登记未成功'],['review','状态待核对']]:[['missing','疑似漏登'],['matched','已登记'],['review','待核对']]))+(isReconciliation(s)?select('成功排除依据','successBasis',[['processed','工单已处理（状态4，按成功）'],['receipt','本订单入款标记']],false):'')+select('工单业务','issueKind',[['deposit','存款'],['withdraw','提款']]));
+   let fields=team+country+platform;
+   if(view==='records')fields+=issue()+status()+orders;
+   else if(view==='logs')fields+=input('操作员工','operator')+select('操作类型','action',Object.entries(logActions))+orders;
+   else if(view==='workload')fields+=input('操作员','operator')+input('支付订单号','orderNo')+(isIndia(s.draft.country)?input('UTR','utr'):'')+issue();
+   else fields+=orders+select('登记核对','registrationStatus',isReconciliation(s)?[['missing','未登记未成功'],['matched','已登记未成功'],['review','状态待核对']]:[['missing','疑似漏登'],['matched','已登记'],['review','待核对']])+(isReconciliation(s)?select('成功排除依据','successBasis',[['processed','工单已处理（状态4，按成功）'],['receipt','本订单入款标记']],false):'')+issue();
    const more=view==='logs'?(isIndia(s.draft.country)?input('UTR','utr'):''):(view==='records'?select('日期依据','dateBasis',[['submission','提交时间'],['operation','处理时间']],false):'')+input('工单ID','workorderId')+input('来源订单号','sourceOrderNo')+(isIndia(s.draft.country)&&view!=='workload'?input('UTR','utr'):'')+input('三方','provider')+(view==='workload'?'':input('操作员','operator'))+input('最低金额','minAmount','number')+input('最高金额','maxAmount','number')+(isIndia(s.draft.country)?select('KYC连接','kyc',[['yes','是'],['no','否'],['unknown','未知']])+select('UTR匹配','utrMatch',[['yes','是'],['no','否'],['unknown','未知']]):'');
-   return filterForm(common,more,false);
+   return filterForm(fields,dates,more,false);
   }
-  function filterForm(common,more,depositMode){
-   const s=state(),view=viewFor(page());
+  const periods=[['today','今天'],['yesterday','昨日'],['before','前日'],['week','近1周'],['month','近1个月']];
+  function localAnchor(draft){
+   return today(draft.country,L.catalog.filter(p=>!draft.platform||p.name===draft.platform)).to;
+  }
+  function dateRange(period,day){
+   const daysAgo=n=>new Date(Date.parse(day+'T00:00:00Z')-n*86400000).toISOString().slice(0,10);
+   if(period==='week')return {from:daysAgo(6),to:day};
+   if(period==='month')return {from:day.slice(0,8)+'01',to:day};
+   const from=period==='yesterday'?daysAgo(1):period==='before'?daysAgo(2):day;
+   return {from,to:from};
+  }
+  function filterForm(common,dates,more,depositMode){
+   const s=state(),view=viewFor(page()),day=localAnchor(s.draft);
+   const matches=periods.filter(([id])=>{const range=dateRange(id,day);return range.from===s.draft.from&&range.to===s.draft.to;});
+   const active=matches.find(([id])=>id===s.lastPeriod)?.[0]||matches[0]?.[0];
+   const shortcuts=periods.map(([id,label])=>'<button type="button" class="btn"'+(id==='month'?' title="本月1日至今天"':'')+' aria-pressed="'+(id===active)+'" onclick="'+(id==='today'?'workorderOperationsToday()':"workorderOperationsPeriod('"+id+"')")+'">'+label+'</button>').join('');
    const moreControl=more?'<button type="button" class="btn" aria-expanded="'+s.more+'" onclick="workorderOperationsMore()">'+(s.more?'收起筛选':'更多筛选')+'</button>':'';
-   return '<section class="panel wo-filter-panel wo-operations-filter"><form onsubmit="event.preventDefault()" onkeydown="if(event.key===\'Enter\'&&!event.isComposing&&!event.repeat&&event.keyCode!==229&&event.target.tagName===\'INPUT\'){event.preventDefault();workorderOperationsLoad(true)}"><div class="wo-filter-grid '+(depositMode?'wo-records-primary wo-deposit-primary':view==='records'?'wo-records-primary':'')+'">'+common+'</div><div class="wo-filter-grid wo-more" '+(!s.more?'hidden':'')+'>'+more+'</div><div class="wo-filter-actions"><div>'+moreControl+'<button type="button" class="btn" title="按所选国家当地日期查看当前已入库记录" onclick="workorderOperationsToday()">今天</button>'+(view==='records'&&!depositMode?'<button type="button" class="btn" onclick="workorderOperationsClearDates()">清空日期</button>':'')+'</div><div><button type="button" onclick="workorderOperationsLoad(true)" class="btn primary" '+(s.busy?'disabled':'')+'>查询</button><button type="button" class="btn" onclick="workorderOperationsReset()">重置</button></div></div>'+(!depositMode&&!s.draft.from&&!s.draft.to&&view==='records'?'<p class="wo-note">填写完整工单号、订单号或 UTR 查询全部历史；无编号时查询近31天。</p>':'')+'</form></section>';
+   return '<section class="panel wo-filter-panel wo-operations-filter report-filter-host"><form class="live-business-filters" onsubmit="event.preventDefault()" onkeydown="if(event.key===\'Enter\'&&!event.isComposing&&!event.repeat&&event.keyCode!==229&&event.target.tagName===\'INPUT\'){event.preventDefault();workorderOperationsLoad(true)}">'+
+    '<div class="live-filter-fields wo-filter-grid '+(depositMode?'wo-records-primary wo-deposit-primary':view==='records'?'wo-records-primary':'')+'">'+common+'</div>'+
+    (more?'<div class="'+(s.more?'live-filter-fields ':'')+'wo-filter-grid wo-more"'+(s.more?'':' hidden')+'>'+more+'</div>':'')+dates+
+    '<div class="wo-filter-actions"><div class="live-date-shortcuts" role="group" aria-label="快捷日期">'+shortcuts+(view==='records'&&!depositMode?'<button type="button" class="btn" onclick="workorderOperationsClearDates()">清空日期</button>':'')+'</div>'+
+    '<div class="live-query-actions"><button type="button" onclick="workorderOperationsLoad(true)" class="btn primary" '+(s.busy?'disabled':'')+'>查询</button><button type="button" class="btn" onclick="workorderOperationsReset()">重置</button>'+moreControl+'</div></div>'+
+    (!depositMode&&!s.draft.from&&!s.draft.to&&view==='records'?'<p class="wo-note">填写完整工单号、订单号或 UTR 查询全部历史；无编号时查询近31天。</p>':'')+'</form></section>';
   }
   function tabs(){
    if(page()!=='workorders')return '';
@@ -378,7 +407,8 @@
     refreshResults=true;
    }if(depositActive()&&s.draft[key]!==next){deposit?.changed(s);refreshResults=true;}if(reconciliationBatch&&page()==='workorder_reconciliation'&&s.draft[key]!==next){refreshResults=true;reconciliationBatch.clear();s.serial++;s.busy=false;s.batchProgress=null;s.result=null;s.filters=null;s.error='';s.current=1;}s.draft[key]=next;if(key==='country'){s.draft.platform='';if(!isIndia(s.draft.country))for(const field of ['utr','kyc','utrMatch'])s.draft[field]='';}if(page()==='workorder_reconciliation'&&['country','issueKind'].includes(key))s.draft.dateBasis=isReconciliation(s)?'submission':'operation';if(['source','team'].includes(key)&&s.draft.platform&&!workorderPlatforms(s.draft,s.result,s.filters).includes(s.draft.platform))s.draft.platform='';if(syncCurrentOnly(s))refreshResults=true;if(repaint)render();else if(refreshResults)refreshResultsPreservingFilters(s);};
   root.workorderOperationsMore=()=>{state().more=!state().more;render();};
-  root.workorderOperationsToday=()=>{ctx.onDraft?.();reconciliationBatch?.clear();if(!L.catalogReady||!handles(page()))return;const s=state();if(depositActive())deposit?.changed(s);cancelPeriods(s);const range=today(s.draft.country,L.catalog.filter(p=>!s.draft.platform||p.name===s.draft.platform));Object.assign(s.draft,range);s.serial++;s.analysisSerial++;resetPortal(s);s.busy=false;s.analysisBusy=false;s.result=null;s.analysis=null;s.analysisKey='';s.analysisError='';s.error='';s.filters=null;s.current=1;render();};
+  root.workorderOperationsPeriod=period=>{if(!periods.some(([id])=>id===period))return;ctx.onDraft?.();reconciliationBatch?.clear();if(!L.catalogReady||!handles(page()))return;const s=state();if(depositActive())deposit?.changed(s);cancelPeriods(s);s.lastPeriod=period;Object.assign(s.draft,dateRange(period,localAnchor(s.draft)));s.serial++;s.analysisSerial++;resetPortal(s);s.busy=false;s.analysisBusy=false;s.result=null;s.analysis=null;s.analysisKey='';s.analysisError='';s.error='';s.filters=null;s.current=1;render();};
+  root.workorderOperationsToday=()=>root.workorderOperationsPeriod('today');
   root.workorderOperationsClearDates=()=>{state().draft.from='';state().draft.to='';render();};
   root.workorderOperationsReset=()=>{ctx.onDraft?.();reconciliationBatch?.clear();const s=state();if(depositActive())deposit?.clear(s);cancelPeriods(s);s.serial++;s.analysisSerial++;resetPortal(s);delete states[page()];render();};
   root.workorderOperationsLoad=load;

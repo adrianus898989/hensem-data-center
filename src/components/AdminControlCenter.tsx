@@ -952,7 +952,7 @@ export default function AdminControlCenter({ open, session, profile, onClose, se
           </section></AccountEditorDialog>}
 
             {tab === "accounts" && canViewLoginSecurity && directoryReady && <AccountLoginPolicy session={session} surface="dashboard" active={active && open && directoryReady} onAccessDenied={()=>denyDirectory(new Error("登录安全目录的查看权限已改变，请重新查询。"))} target={active && securityTarget ? {id:securityTarget.auth_user_id,username:securityTarget.username,active:securityTarget.active}:null} onClose={()=>setSecurityTarget(null)} onSnapshot={setLoginSnapshot}/>}
-            <div className="admin-search-toolbar admin-user-search-toolbar">
+            <div className="admin-search-toolbar admin-user-search-toolbar m8-query-inline">
               <div className="admin-search-field wide"><label>{tab === "accounts" ? "搜索账号" : "搜索账号 / 权限"}</label><input aria-label="后台账号搜索" value={userSearch} onChange={(e) => setUserSearch(e.target.value)} placeholder={tab === "accounts" ? "输入账号、角色、系统身份或数据范围" : "输入账号、角色、模块或后台权限"} /></div>
               <div className="admin-search-field"><label>系统身份</label><select aria-label="后台账号系统身份筛选" value={userRoleFilter} onChange={(e) => setUserRoleFilter(e.target.value as any)}><option value="all">全部身份</option><option value="owner">总管理员</option><option value="admin">管理员</option><option value="viewer">查看账号</option></select></div>
               <div className="admin-search-field"><label>数据范围</label><select aria-label="后台账号数据范围筛选" value={userScopeFilter} onChange={e => setUserScopeFilter(e.target.value)}><option value="all">全部范围</option>{DASHBOARD_DATA_GROUPS.filter(group => users.some(user => { const scope = accountStoredScope(user); return scope.mode === "all" || scope.countries.includes(group.key) || scope.platforms?.some(pair=>pair.country===group.key); })).map(group => <option key={group.key} value={group.key}>{group.label}</option>)}</select></div>
@@ -1044,7 +1044,7 @@ export default function AdminControlCenter({ open, session, profile, onClose, se
       {tab === "audit" && canViewAudit && (
         <section className="admin-panel-card admin-audit-card-v249">
           <div className="admin-card-title"><div><span>ADMIN AUDIT LOG</span><h3>后台操作记录</h3><p className="admin-card-subtitle">已载入 {logs.length} 条 · 当前显示 {filteredLogs.length} 条</p></div><button type="button" className="admin-light-btn" onClick={() => void loadAudit()}>刷新记录</button></div>
-          <div className="admin-search-toolbar admin-audit-search-toolbar">
+          <div className="admin-search-toolbar admin-audit-search-toolbar m8-query-inline">
             <div className="admin-search-field wide"><label>搜索操作 / 调整内容</label><input value={auditKeyword} onChange={(e) => setAuditKeyword(e.target.value)} placeholder="账号、操作人、权限、角色、停用、同步任务..." /></div>
             <div className="admin-search-field"><label>动作</label><select value={auditAction} onChange={(e) => setAuditAction(e.target.value)}><option value="all">全部动作</option>{auditActionOptions.map((action) => <option key={action} value={action}>{actionLabel(action)}</option>)}</select></div>
             <div className="admin-search-field"><label>开始日期</label><input type="date" value={auditStartDate} onChange={(e) => setAuditStartDate(e.target.value)} /></div>

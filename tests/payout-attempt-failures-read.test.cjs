@@ -66,6 +66,7 @@ before(async () => {
         or $2<>'{"action":"catalog"}' then raise exception 'wrong_signed_catalog'; end if;
         return current_setting('fixture.catalog')::jsonb; end $$;`);
   await db.exec(file('migrations/20261203105419_payout_attempts_ingest_v1.sql'));
+  await db.exec(file('admin-live-provider-aliases.sql'));
   await db.exec(file('operations/payout-attempt-failures-read.sql'));
   // A complete version, one later unfinished replacement, an older retired head.
   await run(101,'NEWAR','MAANWIN','INR',true,'01:01',1,5);
@@ -92,6 +93,36 @@ before(async () => {
   await db.exec('set role authenticated');
 });
 after(async () => { await db.close(); });
+
+test('exact ArzuPay mapping deduplicates before aggregation and keeps raw attempts in drilldown', async () => {
+  await db.exec('begin; reset role');
+  try {
+    await run(400,'AR','A','INR',true,'09:00',2,5);
+    await order(400,'retries',500,3);
+    await order(400,'same-name-channel',200,2);
+    await attempt(400,'retries','1','ArzuPay-QR','failed',2);
+    await attempt(400,'retries','2','ArzuPay','failed',3);
+    await attempt(400,'retries','3','ArzuPayINR','failed',4);
+    await attempt(400,'same-name-channel','1','ArzuPay','success',5);
+    await attempt(400,'same-name-channel','2',null,'failed',6,'ArzuPay-QR');
+    await db.exec('set role authenticated');
+    await asRole('assigned');
+    const scope={platformId:uuid(1),currency:'INR'};
+    const all=await read(scope);
+    assert.deepEqual(all.providers,['ArzuPay','ArzuPayINR']);
+    const named={...scope,provider:'ArzuPay',providerKind:'provider'};
+    const old={...named,provider:'ArzuPay-QR'};
+    const canonical=await read(named);
+    assert.deepEqual(await read(old),canonical);
+    const [row]=canonical.rows;
+    assert.deepEqual([row.submitted,row.success,row.failed,row.orders,row.failedOrders,row.allFailures],[3,1,2,2,1,4]);
+    assert.deepEqual([row.failureRate,row.failureShare,Number(row.orderAmount),Number(row.failedOrderAmount),Number(row.failedAmount)],[2/3,0.5,700,500,5]);
+    assert.equal((await read({...old,providerKind:'channel'})).rows[0].submitted,1);
+    assert.deepEqual((await read({...old,operation:'orders'})).rows.map(r=>r.orderId),['retries','same-name-channel']);
+    const trace=await read({...scope,operation:'attempts',runId:uuid(400),orderId:'retries'});
+    assert.deepEqual(trace.rows.map(r=>r.provider),['ArzuPay-QR','ArzuPay','ArzuPayINR']);
+  } finally { await db.exec('rollback'); }
+});
 
 test('retry counts, denominators across currencies, separate amounts and stable revision selection', async () => {
   await asRole('assigned');

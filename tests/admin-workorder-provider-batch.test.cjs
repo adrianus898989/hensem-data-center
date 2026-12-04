@@ -7,7 +7,7 @@ let db,fixtures=[];
 before(async()=>{db=new PGlite();await db.exec(`create schema private;create role anon;create role authenticated;
 create table private.dashboard_admin_provider_registry(country text,platform text,raw_provider text,canonical_values text[],primary key(country,platform,raw_provider));
 create table private.dashboard_admin_provider_overrides(country text,platform text,raw_provider text,canonical_provider text,primary key(country,platform,raw_provider));`);
-const aliases=sql('admin-live-provider-aliases.sql');await db.exec(part(aliases,'create or replace function private.dashboard_admin_live_provider_alias(','revoke all'));
+await db.exec(sql('admin-live-provider-aliases.sql'));
 const config=sql('admin-live-configuration.sql');await db.exec(part(config,'create or replace function private.dashboard_admin_live_provider_alias_values(','create or replace function private.dashboard_admin_live_provider_rows('));
 const usdt=sql('admin-live-india-usdt-classification.sql');await db.exec(part(usdt,'create or replace function private.dashboard_admin_live_confirmed_usdt_provider(','create or replace function private.dashboard_admin_live_provider_rows('));
 const wo=sql('admin-live-configuration-workorders.sql');await db.exec(part(wo,'create or replace function private.dashboard_admin_live_workorder_provider(','create or replace function private.dashboard_admin_live_workorders('));

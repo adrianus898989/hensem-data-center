@@ -1,4 +1,5 @@
 // Inject both strings only into an authorized dashboard document.
+const reportHost = ':is(#liveFilters,.report-filter-host)';
 const withdraw = 'html[data-m8-report-pilot] body.live-admin .withdraw-toolbar';
 
 export const LIGHT_PILOT_REPORT_STYLES = `
@@ -28,78 +29,78 @@ html[data-m8-report-pilot] body.live-admin .wo-operations-filter :is(input,selec
 }
 /* The source renderers own form fields, presets and action handlers. Keep them
    visible in place, with a shared layout on aggregate, snapshot and withdrawal reports. */
-html[data-m8-report-pilot] body.live-admin #liveFilters .live-business-filters {
+html[data-m8-report-pilot] body.live-admin ${reportHost} .live-business-filters {
   display: grid; grid-template-columns: repeat(12,minmax(0,1fr));
   align-items: end; gap: 9px 12px; padding: 12px 16px;
 }
-html[data-m8-report-pilot] #liveFilters .live-business-filters > .live-filter-fields {
+html[data-m8-report-pilot] ${reportHost} .live-business-filters > .live-filter-fields {
   display: grid; grid-column: 1 / -1; gap: 8px 12px;
   grid-template-columns: repeat(auto-fit,minmax(min(130px,100%),1fr));
 }
-html[data-m8-report-pilot] #liveFilters .live-business-filters > .live-filter-fields > .live-field {
+html[data-m8-report-pilot] ${reportHost} .live-business-filters > .live-filter-fields > .live-field {
   width: auto; min-width: 0; max-width: none; margin: 0;
 }
-html[data-m8-report-pilot] body.live-admin #liveFilters .live-business-filters .live-metric-windows {
+html[data-m8-report-pilot] body.live-admin ${reportHost} .live-business-filters .live-metric-windows {
   order: 2; grid-column: 1 / -1; display: flex; flex-wrap: wrap;
   align-items: end; gap: 7px 12px; min-width: 0;
 }
-html[data-m8-report-pilot] body.live-admin #liveFilters .live-business-filters .live-metric-window {
+html[data-m8-report-pilot] body.live-admin ${reportHost} .live-business-filters .live-metric-window {
   display: flex; align-items: end; flex-wrap: wrap; flex: 1 1 340px;
   gap: 6px 10px; min-width: 0; max-width: 540px;
 }
-html[data-m8-report-pilot] body.live-admin #liveFilters .live-business-filters .live-metric-endpoint {
+html[data-m8-report-pilot] body.live-admin ${reportHost} .live-business-filters .live-metric-endpoint {
   flex: 1 1 155px; min-width: 0;
 }
-html[data-m8-report-pilot] body.live-admin #liveFilters .live-business-filters .live-metric-endpoint :is(input,select) {
+html[data-m8-report-pilot] body.live-admin ${reportHost} .live-business-filters .live-metric-endpoint :is(input,select) {
   width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box;
 }
-html[data-m8-report-pilot] body.live-admin #liveFilters .live-business-filters .live-metric-zone {
+html[data-m8-report-pilot] body.live-admin ${reportHost} .live-business-filters .live-metric-zone {
   align-self: end; min-width: 0; max-width: 100%; white-space: normal;
   order: 0; margin: 0; padding-bottom: 5px; color: var(--rp-muted); font-size: 11px;
 }
-html[data-m8-report-pilot] #liveFilters .live-business-filters > .live-filter-date {
+html[data-m8-report-pilot] ${reportHost} .live-business-filters > .live-filter-date {
   grid-column: 1 / -1; width: min(100%,280px);
 }
-html[data-m8-report-pilot] #liveFilters .live-business-filters > .daily-date-extra {
+html[data-m8-report-pilot] ${reportHost} .live-business-filters > .daily-date-extra {
   order: 3; grid-column: span 3; display: grid; justify-self: start; gap: 4px;
   color: var(--rp-muted); font-size: 11px;
 }
-html[data-m8-report-pilot] #liveFilters .live-business-filters > .daily-date-extra :is(input,select) {
+html[data-m8-report-pilot] ${reportHost} .live-business-filters > .daily-date-extra :is(input,select) {
   max-width: 100%; min-width: 0; height: 32px; box-sizing: border-box;
 }
-html[data-m8-report-pilot] body.live-admin #liveFilters .live-date-shortcuts {
+html[data-m8-report-pilot] body.live-admin ${reportHost} .live-date-shortcuts {
   order: 4; grid-column: 1 / 7; justify-content: start; align-self: end;
 }
-html[data-m8-report-pilot] body.live-admin #liveFilters .live-query-actions {
+html[data-m8-report-pilot] body.live-admin ${reportHost} .live-query-actions {
   order: 5; grid-column: 7 / -1; justify-content: end; align-self: end;
 }
-html[data-m8-report-pilot] body.live-admin :is(#liveFilters .live-date-shortcuts,#liveFilters .live-query-actions) {
+html[data-m8-report-pilot] body.live-admin :is(${reportHost} .live-date-shortcuts,${reportHost} .live-query-actions) {
   display: flex; flex-wrap: wrap; align-items: center; min-width: 0;
   height: auto; min-height: 32px; gap: 5px; margin: 0; padding: 0;
 }
-html[data-m8-report-pilot] #liveFilters .live-search-row { grid-column: 1 / -1; order: 6; }
-html[data-m8-report-pilot] #liveFilters .live-business-filters > [data-wg-success-filter] { grid-column: 1 / -1; order: 7; }
-html[data-m8-report-pilot] body.live-admin :is(#liveFilters .live-business-filters,.wo-filter-actions) .btn {
+html[data-m8-report-pilot] ${reportHost} .live-search-row { grid-column: 1 / -1; order: 6; }
+html[data-m8-report-pilot] ${reportHost} .live-business-filters > [data-wg-success-filter] { grid-column: 1 / -1; order: 7; }
+html[data-m8-report-pilot] body.live-admin :is(${reportHost} .live-business-filters,.wo-filter-actions) .btn {
   min-height: 35px; padding-inline: 10px; border-radius: 6px; font-size: 13px;
 }
-html[data-m8-report-pilot] body.live-admin #liveFilters .live-date-shortcuts .btn {
+html[data-m8-report-pilot] body.live-admin ${reportHost} .live-date-shortcuts .btn {
   color: var(--rp-ink); background: #fff; border: 1px solid var(--rp-line);
 }
-html[data-m8-report-pilot] body.live-admin :is(#liveFilters .live-date-shortcuts,.wo-filter-actions) .btn[aria-pressed="true"] {
+html[data-m8-report-pilot] body.live-admin :is(${reportHost} .live-date-shortcuts,.wo-filter-actions) .btn[aria-pressed="true"] {
   color: #085c6d; background: var(--rp-tint); border-color: var(--rp-accent); font-weight: 650;
 }
-html[data-m8-report-pilot] body.live-admin :is(#liveFilters .live-query-actions,.withdraw-toolbar .live-actions,.wo-filter-actions) .btn.primary:enabled:not(:hover) {
+html[data-m8-report-pilot] body.live-admin :is(${reportHost} .live-query-actions,.withdraw-toolbar .live-actions,.wo-filter-actions) .btn.primary:enabled:not(:hover) {
   background-color: var(--rp-accent); border-color: var(--rp-accent); color: #fff;
 }
-html[data-m8-report-pilot] body.live-admin :is(#liveFilters .live-business-filters,.withdraw-toolbar,.wo-filter-actions) .btn:focus-visible {
+html[data-m8-report-pilot] body.live-admin :is(${reportHost} .live-business-filters,.withdraw-toolbar,.wo-filter-actions) .btn:focus-visible {
   outline: 2px solid var(--rp-accent); outline-offset: 2px;
 }
 @media (max-width:760px) {
-  html[data-m8-report-pilot] body.live-admin #liveFilters .live-business-filters {
+  html[data-m8-report-pilot] body.live-admin ${reportHost} .live-business-filters {
     padding: 10px 12px; gap: 8px;
   }
-  html[data-m8-report-pilot] #liveFilters .live-business-filters > .daily-date-extra { grid-column: span 6; }
-  html[data-m8-report-pilot] body.live-admin :is(#liveFilters .live-date-shortcuts,#liveFilters .live-query-actions) {
+  html[data-m8-report-pilot] ${reportHost} .live-business-filters > .daily-date-extra { grid-column: span 6; }
+  html[data-m8-report-pilot] body.live-admin :is(${reportHost} .live-date-shortcuts,${reportHost} .live-query-actions) {
     grid-column: 1 / -1; justify-content: start;
   }
 }
@@ -107,11 +108,11 @@ html[data-m8-report-pilot] body.live-admin :is(#liveFilters .live-business-filte
    visible, including seconds and the AM/PM field in 12-hour browser locales. */
 ${withdraw} {
   display: block; container-type: inline-size; container-name: withdraw-filters;
-  padding: 8px 12px;
+  padding: 10px 14px;
 }
 ${withdraw}::before { content: none; }
-${withdraw} .withdraw-filter-form {
-  display: flex; flex-wrap: wrap; align-items: end; gap: 7px 12px; margin: 0;
+html[data-m8-report-pilot] body.live-admin ${reportHost}.withdraw-toolbar > .withdraw-filter-form {
+  margin: 0; padding: 0; border: 0; background: transparent; box-shadow: none;
 }
 ${withdraw} .withdraw-scope-fields {
   display: flex; flex-wrap: wrap; align-items: end; gap: 5px 8px; max-width: 100%;
@@ -136,7 +137,12 @@ ${withdraw} .withdraw-command-row {
 ${withdraw} :is(.withdraw-shortcuts,.live-actions) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px; height: auto; min-height: 0; margin: 0; padding: 0;
 }
-${withdraw} .live-actions { order: 0; margin-inline-start: auto; }
+html[data-m8-report-pilot] body.live-admin ${reportHost}.withdraw-toolbar .withdraw-command-row > .live-query-actions {
+  margin-inline-start: auto; justify-content: flex-end;
+}
+html[data-m8-report-pilot] body.live-admin ${reportHost}.withdraw-toolbar .withdraw-command-row > .live-metric-zone {
+  order: 4;
+}
 ${withdraw} .live-metric-zone {
   order: 0; margin: 0; padding: 0; flex: 0 1 auto; align-self: center; color: var(--rp-muted); font-size: 11px;
 }

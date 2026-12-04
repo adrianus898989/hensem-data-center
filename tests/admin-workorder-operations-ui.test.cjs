@@ -18,6 +18,20 @@ test('workorder Today buttons use the selected country day for records, reconcil
   assert.equal(s.draft.provider,'ExactPay');await h.module.load(true);const q=h.calls[0];assert.equal(q.country,country);assert.equal(q.filters.from,expected);assert.equal(q.filters.to,expected);if(active!=='workorder_operation_logs')assert.equal(q.filters.provider,'ExactPay');assert.equal(q.filters.orderNo,'EXACT-ORDER');
  }
 });
+test('shared workorder presets use the selected local day, keep the order filters, and query on demand',async()=>{
+ const h=harness({now:'2028-03-01T01:00:00Z'});
+ for(const page of ['workorders','workorder_reconciliation','workorder_workload','workorder_operation_logs']){
+  h.setPage(page);h.root.workorderOperationsSet('orderNo','Exact order',false);
+  for(const [period,from,to] of [['yesterday','2028-02-29','2028-02-29'],['before','2028-02-28','2028-02-28'],['week','2028-02-24','2028-03-01'],['month','2028-03-01','2028-03-01']]){
+   h.root.workorderOperationsPeriod(period);
+   const draft=h.module.state().draft;
+   assert.equal(draft.from,from);assert.equal(draft.to,to);assert.equal(draft.orderNo,'Exact order');
+   assert.match(h.html(),new RegExp('aria-pressed="true" onclick="workorderOperationsPeriod\\(\''+period+'\'\\)"'));
+  }
+  assert.match(h.html(),/live-filter-fields.*live-metric-windows.*live-date-shortcuts.*live-query-actions/s);
+ }
+ assert.equal(h.calls.length,0);
+});
 test('workorder Today cancels stale list and summary reads without widening other filters',async()=>{
  const h=harness();let resolve;h.respond(()=>new Promise(r=>{resolve=r}));const loading=h.module.load(true),s=h.module.state();assert.equal(s.busy,true);
  h.root.workorderOperationsToday();assert.equal(s.busy,false);assert.equal(s.result,null);assert.equal(s.analysis,null);assert.equal(s.current,1);assert.equal(h.calls.length,1);
