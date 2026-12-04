@@ -6,9 +6,10 @@
  const metricLabels={amount:'金额',count:'笔数',success:'成功笔数',successAmount:'成功金额',unknown:'未知状态笔数',failed:'失败笔数',rejected:'驳回笔数',auto:'自动出款笔数',manual:'人工笔数',avgSeconds:'平均用时（秒）'};
  const configs=new Set(['ar_config','panda_config','wg_config','newar_config','game66_config']);
  const reports=new Set(['lg_orders','lg_success','collection_success','volume','panda_success','auto','newar_third_party_volume','newar_auto_withdraw_bundle']);
+ const maxCoverageDays=93;
  const normalizeDirection=value=>({recharge:'charge',deposit:'charge','代收':'charge',payout:'withdraw','代付':'withdraw',config:'payout_config'})[value]||value;
  root.HensemLiveCollectedData={create({L,E,C,N,table,box,request,render,onQuery,onDraft}){
-  const S={rows:[],loaded:false,busy:false,error:'',serial:0,team:'all',country:'all',query:'',page:1,detail:null,detailRows:null,detailError:'',detailBusy:false,detailSerial:0,offset:0,from:'',to:'',rangeFrom:'2026-09-01',rangeTo:'',dataset:'all',status:'all',coverage:{},coverageBusy:false,coverageSerial:0,coverageError:'',coverageCheckedAt:'',coverageTotal:0,coverageDone:0,coverageFailed:[],coverageApplied:null,coverageDirty:false,expanded:{}};
+  const S={rows:[],loaded:false,busy:false,error:'',serial:0,team:'all',country:'all',query:'',page:1,detail:null,detailRows:null,detailError:'',detailBusy:false,detailSerial:0,offset:0,from:'',to:'',rangeFrom:null,rangeTo:'',dataset:'all',status:'all',coverage:{},coverageBusy:false,coverageSerial:0,coverageError:'',coverageCheckedAt:'',coverageTotal:0,coverageDone:0,coverageFailed:[],coverageApplied:null,coverageDirty:false,expanded:{}};
   const initialState={...S};
   let coverageController=null,coverageDrain=null;
   function abortCoverage(){
@@ -42,7 +43,13 @@
   const validDate=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value+'T00:00:00Z').toISOString().slice(0,10)===value;
   function fallbackEnd(){const d=new Date();d.setDate(d.getDate()-1);return [d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-')}
   function scopeFeeds(){return filtered().flatMap((g,i)=>g.feeds.map((f,j)=>({g,f,i,j})).filter(({f})=>f.id&&eligible(f)&&(S.dataset==='all'||f.dataset===S.dataset)))}
-  function defaults(){return {from:'2026-09-01',to:S.rows.map(f=>f.defaultEnd).filter(validDate).sort().at(-1)||fallbackEnd()}}
+  function defaults(){
+   const to=S.rows.map(f=>f.defaultEnd).filter(validDate).sort().at(-1)||fallbackEnd();
+   const firstDay='2026-09-01';
+   if(to<=firstDay)return {from:to,to};
+   const rollingStart=new Date(Date.parse(to+'T00:00:00Z')-(maxCoverageDays-1)*86400000).toISOString().slice(0,10);
+   return {from:rollingStart>firstDay?rollingStart:firstDay,to};
+  }
   function dirtyCoverage(){onDraft?.();S.coverageSerial++;abortCoverage();S.coverageBusy=false;S.coverageDirty=true;S.coverageError='';S.expanded={};S.page=1;clearDetail()}
   function days(from,to){const result=[];for(let t=Date.parse(from+'T00:00:00Z'),end=Date.parse(to+'T00:00:00Z');t<=end;t+=86400000)result.push(new Date(t).toISOString().slice(0,10));return result}
   function checkedYesterday(at,timezone){if(typeof timezone!=='string'||!timezone)return null;try{const parts=Object.fromEntries(new Intl.DateTimeFormat('en-US',{timeZone:timezone,calendar:'gregory',numberingSystem:'latn',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date(at)).filter(p=>['year','month','day'].includes(p.type)).map(p=>[p.type,p.value]));return new Date(Date.UTC(Number(parts.year),Number(parts.month)-1,Number(parts.day))-86400000).toISOString().slice(0,10)}catch{return null}}
@@ -55,7 +62,7 @@
   }
   async function coverageLoad(retry=false){
    if(!S.loaded||S.busy||S.coverageBusy)return;if(!countrySelectable(S.country)){S.coverageError='请选择具体国家后查询。';render();return;}const from=S.rangeFrom,to=S.rangeTo;
-   if(!validDate(from)||!validDate(to)||to<from||(Date.parse(to)-Date.parse(from))/86400000>=93){S.coverageError='请选择有效日期，单次最多核对 93 天';render();return}
+   if(!validDate(from)||!validDate(to)||to<from||(Date.parse(to)-Date.parse(from))/86400000>=maxCoverageDays){S.coverageError='请选择有效日期，单次最多核对 '+maxCoverageDays+' 天';render();return}
    const all=scopeFeeds().map(x=>x.f),ids=all.map(f=>f.id);let feeds=retry?all.filter(f=>S.coverageFailed.includes(f.id)):all;
    if(retry&&(S.coverageDirty||!S.coverageApplied||S.coverageApplied.from!==from||S.coverageApplied.to!==to)){S.coverageError='筛选已修改，请点击查询重新核对';render();return}
    if(onQuery?.('coverage')===false)return;
@@ -84,7 +91,10 @@
   }
   async function load(force=false,readKind='catalog'){if(S.busy||S.loaded&&!force){render();return}if(force){dirtyCoverage();if(onQuery?.(readKind)===false)return;}const serial=++S.serial;S.rows=[];S.loaded=false;S.coverage={};S.coverageApplied=null;S.coverageCheckedAt='';S.coverageFailed=[];S.coverageTotal=0;S.coverageDone=0;S.busy=true;S.error='';render();try{const result=await request({action:'intakeCoverage',operation:'catalog'});if(serial!==S.serial)return;
    if(result?.complete!==true||result.version!==1||!Array.isArray(result.feeds)||new Set(result.feeds.map(f=>f.id)).size!==result.feeds.length||result.feeds.some(f=>typeof f.id!=='string'||!f.id||typeof f.dataset!=='string'||typeof f.name!=='string'||typeof f.rawCountry!=='string'||typeof f.rawPlatform!=='string'))throw Error('接入目录返回不完整，请重试');
-   S.rows=result.feeds.map(f=>({...f,directions:[normalizeDirection(f.direction)],provenance:{kind:f.sourceKind}}));S.loaded=true;const d=defaults();if(!S.rangeTo)S.rangeTo=d.to;
+   S.rows=result.feeds.map(f=>({...f,directions:[normalizeDirection(f.direction)],provenance:{kind:f.sourceKind}}));S.loaded=true;
+   const d=defaults();
+   if(S.rangeFrom===null)S.rangeFrom=d.from;
+   if(!S.rangeTo)S.rangeTo=d.to;
   }catch(e){if(serial===S.serial){S.error=e.message||'接入状态读取失败';S.loaded=false;S.coverage={};S.coverageApplied=null}}finally{if(serial===S.serial){S.busy=false;render()}}}
   async function detailLoad(reset=true){if(!S.detail)return;if(reset)S.offset=0;const serial=++S.detailSerial;S.detailBusy=true;S.detailError='';render();try{const f=S.detail;const result=await request({action:'collectedData',operation:'rows',dataset:f.dataset,country:f.rawCountry,platform:f.rawPlatform,startAt:S.from,endAt:S.to,offset:S.offset,limit:50,...(f.selectedDirection?{direction:f.selectedDirection}:{}),...(f.dataset==='volume'?{sourceKind:['direct','google_sheets','unknown'].includes(f.provenance?.kind)?f.provenance.kind:'unknown'}:{})});if(serial===S.detailSerial){if(!Array.isArray(result?.rows)||!Number.isFinite(Number(result.total))||Number(result.total)<0)throw Error('平台数据返回不完整，请重试');S.detailRows=result}}catch(e){if(serial===S.detailSerial)S.detailError=e.message||'平台数据读取失败'}finally{if(serial===S.detailSerial){S.detailBusy=false;render()}}}
   function select(key,label,values){if(key==='country')values=values.filter(countrySelectable);return '<div class="live-field"><label>'+label+'</label><select onchange="collectedSet(\''+key+'\',this.value)"><option value="all">全部</option>'+(key==='country'&&!countrySelectable(S.country)?'<option value="" selected disabled>请选择国家</option>':'')+values.map(v=>'<option value="'+E(v)+'" '+(S[key]===v?'selected':'')+'>'+E(v)+'</option>').join('')+'</select></div>'}

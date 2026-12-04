@@ -26,7 +26,43 @@ test('default coverage starts September 1, uses source local yesterday, and clip
 test('bounded batches have at most eight feeds and two in flight, with completed-source progress',async()=>{const feeds=Array.from({length:25},(_,i)=>feed(i)),pending=[];let active=0,max=0;const h=fixture(feeds,q=>new Promise(resolve=>{active++;max=Math.max(max,active);pending.push(()=>{active--;resolve(response(q,feeds))})}));const done=(async()=>{await h.page.load();await h.c.collectedCoverageQuery()})();await tick();assert.equal(pending.length,2);assert.equal(active,2);assert(h.calls.filter(q=>q.operation==='rows').every(q=>q.feedIds.length<=8));pending.shift()();await tick();assert.equal(h.page.state.coverageDone,8);assert.equal(active,2);while(pending.length){pending.shift()();await tick()}await done;assert.equal(max,2);assert.equal(h.page.state.coverageDone,25);assert.equal(h.page.state.coverageBusy,false);assert.equal(h.calls.filter(q=>q.operation==='rows').length,4)});
 test('a failed batch is unknown, not missing, and retry requests only its failed feeds',async()=>{const feeds=Array.from({length:17},(_,i)=>feed(i));let fail=true;const h=fixture(feeds,q=>{if(fail&&q.feedIds.includes('f8'))throw Error('synthetic timeout');return response(q,feeds)});await h.page.load();await h.c.collectedCoverageQuery();assert.equal(h.page.state.coverageFailed.length,8);assert.match(h.page.render(),/读取失败 · 未判缺失/);assert.equal(h.page.state.coverage.f8,undefined);const before=h.calls.length,failed=plain(h.page.state.coverageFailed);fail=false;await h.c.collectedCoverageRetry();assert.equal(h.calls.length,before+1);assert.deepEqual(h.calls.at(-1).feedIds,failed);assert.equal(h.page.state.coverageFailed.length,0);assert.equal(h.page.state.coverageDone,17)});
 test('received, complete zero, before-onboarding, missing, partial and failed remain distinct',async()=>{const feeds=[feed()],states=['not_expected','zero_complete','complete','received','not_received','partial','failed','not_started'];const h=fixture(feeds,q=>response(q,feeds,(id,date)=>day(id,date,states[Number(date.slice(-2))-1]||'complete')));await h.page.load();await h.c.collectedCoverageQuery();const html=h.page.render();assert.match(html,/<td>24<\/td><td>21<\/td><td>19<\/td>/);assert.match(html,/09-05、09-08/);assert.doesNotMatch(html,/09-01、/);for(const text of ['部分收到','采集失败','未见采集任务','零笔已确认','接入前 · 不计缺失'])assert.match(html,new RegExp(text));h.c.collectedExpand('f0');assert.match(h.page.render(),/2026-09-08/);assert.doesNotMatch(h.page.render(),/collectedOpenDay\(&quot;f0&quot;,&quot;2026-09-01/)});
-test('unverified current-only data does not invent expected days or claim one unknown day',async()=>{const feeds=[feed(0,{defaultEnd:null,timezone:null})],h=fixture(feeds);await h.page.load();await h.c.collectedCoverageQuery();assert.equal(h.page.state.coverage.f0[0].date,null);assert.match(h.page.render(),/<td>0<\/td><td>0<\/td><td>0<\/td>/);assert.doesNotMatch(h.page.render(),/待核对 1天/);h.c.collectedExpand('f0');assert.match(h.page.render(),/日期待核对/);assert.doesNotMatch(h.page.render(),/collectedOpenDay\(/)});
+test('coverage defaults preserve dates edited while the directory is loading',async()=>{
+ const feeds=[feed(0,{defaultEnd:'2026-12-03'})];
+ const h=fixture(feeds);
+ const loading=h.page.load();
+ h.c.collectedRange('to','2026-12-02');
+ await loading;
+ assert.deepEqual([h.page.state.rangeFrom,h.page.state.rangeTo],['2026-09-02','2026-12-02']);
+ h.c.collectedRange('from','');
+ await h.c.collectedRefresh();
+ assert.equal(h.page.state.rangeFrom,'');
+ const reads=h.calls.length;
+ await h.c.collectedCoverageQuery();
+ assert.equal(h.calls.length,reads);
+ assert.match(h.page.state.coverageError,/93 天/);
+});
+test('default coverage stays within 93 inclusive days at first load and reset',async()=>{
+ for(const [end,start,checkedAt] of [
+  ['2026-08-31','2026-08-31','2026-09-01T00:00:00Z'],
+  ['2026-09-01','2026-09-01','2026-09-02T00:00:00Z'],
+  ['2026-12-02','2026-09-01','2026-12-03T00:00:00Z'],
+  ['2026-12-03','2026-09-02','2026-12-04T00:00:00Z'],
+  ['2028-03-01','2027-11-30','2028-03-02T00:00:00Z']
+ ]){
+  const feeds=[feed(0,{defaultEnd:end})];
+  const h=fixture(feeds,q=>response(q,feeds,undefined,checkedAt),{now:checkedAt});
+  await h.page.load();
+  assert.deepEqual([h.page.state.rangeFrom,h.page.state.rangeTo],[start,end]);
+  await h.c.collectedCoverageQuery();
+  assert.equal(h.calls[1].startAt,start);
+  assert.equal(h.calls[1].endAt,end);
+  assert.deepEqual(plain(h.page.state.coverageFailed),[]);
+  h.c.collectedRange('from',end);
+  h.c.collectedReset();
+  assert.deepEqual([h.page.state.rangeFrom,h.page.state.rangeTo],[start,end]);
+ }
+});
+test('unverified current-only data does not invent expected days or claim one unknown day',async()=>{const feeds=[feed(0,{defaultEnd:null,timezone:null})],h=fixture(feeds,undefined,{now:'2026-12-04T12:00:00'});await h.page.load();await h.c.collectedCoverageQuery();assert.equal(h.calls[1].startAt,'2026-09-02');assert.equal(h.calls[1].endAt,'2026-12-03');assert.equal(h.page.state.coverage.f0[0].date,null);assert.match(h.page.render(),/<td>0<\/td><td>0<\/td><td>0<\/td>/);assert.doesNotMatch(h.page.render(),/待核对 1天/);h.c.collectedExpand('f0');assert.match(h.page.render(),/日期待核对/);assert.doesNotMatch(h.page.render(),/collectedOpenDay\(/)});
 test('missing or contradictory result rows reject the batch instead of silently undercounting',async()=>{for(const mutate of [r=>r.rows.pop(),r=>r.rows.push({...r.rows[0]}),r=>r.feedIds.push('forbidden'),r=>r.rows[0].status='invented',r=>Object.assign(r.rows[0],{status:'zero_complete',zeroConfirmed:false,complete:true}),r=>r.rows[0].date='2026-08-31']){const feeds=[feed()],h=fixture(feeds,q=>{const r=response(q,feeds);mutate(r);return r});await h.page.load();await h.c.collectedCoverageQuery();assert.deepEqual(plain(h.page.state.coverageFailed),['f0']);assert.equal(h.page.state.coverage.f0,undefined);assert.match(h.page.render(),/读取失败/)} });
 test('changed dates and platform scope invalidate old results and discard in-flight work',async()=>{const feeds=Array.from({length:18},(_,i)=>feed(i));let hold=false,pending=[];const h=fixture(feeds,q=>hold?new Promise(resolve=>pending.push(()=>resolve(response(q,feeds)))):response(q,feeds));await h.page.load();await h.c.collectedCoverageQuery();hold=true;const active=h.c.collectedCoverageQuery();await tick();h.c.collectedRange('from','2026-09-20');h.c.collectedSearch('PLATFORM-1');const count=h.calls.length;pending.forEach(resolve=>resolve());await active;assert.equal(h.calls.length,count,'no queued batches continue after scope invalidation');assert.equal(h.page.state.coverageDirty,true);assert.match(h.page.render(),/待重新查询/);const old=h.calls.length;h.c.collectedOpenDay('f0','2026-09-24');assert.equal(h.calls.length,old);await h.c.collectedCoverageRetry();assert.equal(h.calls.length,old);assert.match(h.page.render(),/筛选已修改/)});
 test('queries use filtered feeds only while status filters reuse the verified range',async()=>{const feeds=[feed(0),feed(1,{team:'香港'}),feed(2,{country:'巴西',team:'胖虎'}),feed(3,{dataset:'panda_success'})],h=fixture(feeds);await h.page.load();await h.c.collectedCoverageQuery();h.c.collectedSet('team','M8');h.c.collectedSet('country','印度');h.c.collectedSet('dataset','volume');h.c.collectedSearch('PLATFORM-0');h.c.collectedRange('from','2026-09-20');await h.c.collectedCoverageQuery();assert.deepEqual(h.calls.at(-1).feedIds,['f0']);assert.equal(h.calls.at(-1).startAt,'2026-09-20');assert.equal(h.page.state.coverage.f0.length,6);const reads=h.calls.length;h.c.collectedSet('status','needs');assert.equal(h.calls.length,reads);assert.match(h.page.render(),/<td>PLATFORM-0<\/td>/);h.c.collectedSet('status','not_received');assert.match(h.page.render(),/没有匹配来源/)});

@@ -42,7 +42,7 @@ const accountRule=(patch={})=>({id:'account-rule',network:'198.51.100.20/32',not
 test('one list shows global and account IPs, preserves attribution and filters by account/status',async()=>{
  const h=ui(async()=>({...data('dashboard'),rules:[...data('dashboard').rules,accountRule(),accountRule({id:'disabled',network:'198.51.100.21/32',active:false})]}));await flush();
  assert.match(text(h.draw()),/不限账号/);assert.match(text(h.draw()),/frog001独立白名单/);assert.match(text(h.draw()),/security-admin/);assert.match(text(h.draw()),/修改时间/);
- h.field('账号').props.onChange({target:{value:'frog001'}});h.field('规则开关').props.onChange({target:{value:'active'}});nodes(h.draw()).find(n=>n.type==='form'&&n.props.className==='account-ip-toolbar').props.onSubmit({preventDefault(){}});
+ h.field('账号').props.onChange({target:{value:'frog001'}});h.field('规则开关').props.onChange({target:{value:'active'}});nodes(h.draw()).find(n=>n.type==='form'&&n.props.className?.split(/\s+/).includes('account-ip-toolbar')).props.onSubmit({preventDefault(){}});
  assert.match(text(h.draw()),/198.51.100.20/);assert.doesNotMatch(text(h.draw()),/198.51.100.21|2001:db8/);assert.match(text(h.draw()),/共 1 条/);h.button('重置').props.onClick();assert.match(text(h.draw()),/198.51.100.21|2001:db8/);
 });
 test('new global IP omits the account, while a bound IP uses that account version and explains exclusive login',async()=>{
@@ -72,7 +72,7 @@ test('malformed attribution or missing capabilities cannot expose an editable li
 
 test('pagination preserves narrow searches and page size changes never hide the only matching row',async()=>{
  const records=Array.from({length:26},(_,i)=>({...data('dashboard').rules[0],id:'ip-'+i,network:'203.0.113.'+(i+1)+'/32',note:i===25?'最后一条':''}));const h=ui(async()=>({...data('dashboard'),rules:records}));await flush();assert.match(text(h.draw()),/共 26 条/);assert.doesNotMatch(text(h.draw()),/203.0.113.26\/32/);h.button('下一页').props.onClick();assert.match(text(h.draw()),/203.0.113.26\/32/);
- h.field('IP / 备注').props.onChange({target:{value:'最后一条'}});nodes(h.draw()).find(n=>n.type==='form'&&n.props.className==='account-ip-toolbar').props.onSubmit({preventDefault(){}});assert.match(text(h.draw()),/共 1 条/);assert.match(text(h.draw()),/203.0.113.26\/32/);assert.equal(h.button('下一页').props.disabled,true);h.field('每页').props.onChange({target:{value:'10'}});assert.match(text(h.draw()),/203.0.113.26\/32/);
+ h.field('IP / 备注').props.onChange({target:{value:'最后一条'}});nodes(h.draw()).find(n=>n.type==='form'&&n.props.className?.split(/\s+/).includes('account-ip-toolbar')).props.onSubmit({preventDefault(){}});assert.match(text(h.draw()),/共 1 条/);assert.match(text(h.draw()),/203.0.113.26\/32/);assert.equal(h.button('下一页').props.disabled,true);h.field('每页').props.onChange({target:{value:'10'}});assert.match(text(h.draw()),/203.0.113.26\/32/);
 });
 
 const ruleState=(h,network)=>{
@@ -106,8 +106,8 @@ test('a disabled global entry policy leaves global rules unapplied without disab
 test('the rule-switch filter continues to include enabled unapplied rules and excludes closed rules',async()=>{
  const h=ui(async()=>({...data('dashboard'),rules:[accountRule({ip_mode:'inherit'}),accountRule({id:'closed',network:'198.51.100.21/32',ip_mode:'inherit',active:false})]}));await flush();
  const select=h.field('规则开关');assert.equal(select.props['aria-label'],'IP 规则开关');assert.deepEqual(nodes(select).filter(n=>n.type==='option').map(n=>n.props.value),['all','active','inactive']);
- select.props.onChange({target:{value:'active'}});nodes(h.draw()).find(n=>n.type==='form'&&n.props.className==='account-ip-toolbar').props.onSubmit({preventDefault(){}});
+ select.props.onChange({target:{value:'active'}});nodes(h.draw()).find(n=>n.type==='form'&&n.props.className?.split(/\s+/).includes('account-ip-toolbar')).props.onSubmit({preventDefault(){}});
  assert.equal(text(ruleState(h,'198.51.100.20/32')),'已开启 · 未应用账号跟随全局');assert.doesNotMatch(text(h.draw()),/198\.51\.100\.21\/32/);assert.match(text(h.draw()),/共 1 条 \/ 全部 2 条/);
- h.field('规则开关').props.onChange({target:{value:'inactive'}});nodes(h.draw()).find(n=>n.type==='form'&&n.props.className==='account-ip-toolbar').props.onSubmit({preventDefault(){}});
+ h.field('规则开关').props.onChange({target:{value:'inactive'}});nodes(h.draw()).find(n=>n.type==='form'&&n.props.className?.split(/\s+/).includes('account-ip-toolbar')).props.onSubmit({preventDefault(){}});
  assert.equal(text(ruleState(h,'198.51.100.21/32')),'已关闭不参与 IP 验证');assert.doesNotMatch(text(h.draw()),/198\.51\.100\.20\/32/);assert.equal(h.calls.length,1);
 });

@@ -108,11 +108,11 @@ html[data-m8-report-pilot] body.live-admin :is(${reportHost} .live-business-filt
    visible, including seconds and the AM/PM field in 12-hour browser locales. */
 ${withdraw} {
   display: block; container-type: inline-size; container-name: withdraw-filters;
-  padding: 8px 12px;
+  padding: 10px 14px;
 }
 ${withdraw}::before { content: none; }
-${withdraw} .withdraw-filter-form {
-  display: flex; flex-wrap: wrap; align-items: end; gap: 7px 12px; margin: 0;
+html[data-m8-report-pilot] body.live-admin ${reportHost}.withdraw-toolbar > .withdraw-filter-form {
+  margin: 0; padding: 0; border: 0; background: transparent; box-shadow: none;
 }
 ${withdraw} .withdraw-scope-fields {
   display: flex; flex-wrap: wrap; align-items: end; gap: 5px 8px; max-width: 100%;
@@ -137,7 +137,12 @@ ${withdraw} .withdraw-command-row {
 ${withdraw} :is(.withdraw-shortcuts,.live-actions) {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px; height: auto; min-height: 0; margin: 0; padding: 0;
 }
-${withdraw} .live-actions { order: 0; margin-inline-start: auto; }
+html[data-m8-report-pilot] body.live-admin ${reportHost}.withdraw-toolbar .withdraw-command-row > .live-query-actions {
+  margin-inline-start: auto; justify-content: flex-end;
+}
+html[data-m8-report-pilot] body.live-admin ${reportHost}.withdraw-toolbar .withdraw-command-row > .live-metric-zone {
+  order: 4;
+}
 ${withdraw} .live-metric-zone {
   order: 0; margin: 0; padding: 0; flex: 0 1 auto; align-self: center; color: var(--rp-muted); font-size: 11px;
 }

@@ -121,7 +121,10 @@ test('only redundant neutral guidance collapses; partial and failed data remain 
 });
 
 test('source controls, CSP and original business events remain authoritative',()=>{
-  assert.match(styles,/appearance:base-select/);
+  const searchStyles = fs.readFileSync(path.join(__dirname,'../admin-preview/live-search-controls.css'),'utf8');
+  assert.match(searchStyles,/appearance:\s*base-select/);
+  assert.match(searchStyles,/html\[data-m8-light-pilot="1"\]/);
+  assert.match(searchStyles,/\.owner-preview-account-page/);
   assert.match(styles,/html\[data-m8-light-pilot="1"\]/);
   assert.doesNotMatch(controls+reports+mobileNavigation,/innerHTML\s*=|dispatchEvent\(|requestSubmit\(|\.click\(|\bfetch\(|XMLHttpRequest|postMessage\(|localStorage|sessionStorage/);
   assert.doesNotMatch(controls+reports+mobileNavigation,/<\/script/i);assert.doesNotMatch(styles,/<\/style/i);
