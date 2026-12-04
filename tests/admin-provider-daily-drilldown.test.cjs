@@ -21,7 +21,7 @@ const rawCells=html=>[...html.matchAll(/<tr>(.*?)<\/tr>/gs)].map(row=>[...row[1]
 const cells=html=>rawCells(html).map(row=>row.map(value=>value.replace(/<[^>]*>/g,'')));
 
 test('daily business controls have only collection and payout with collection as the local default',()=>{
- const h=fixture();h.L.direction='all';const html=h.render();const toolbar=html.match(/<div class="pd-toolbar">([\s\S]*?)<div class="pd-window">/)[1];
+ const h=fixture();h.L.direction='all';const html=h.render();const toolbar=html.match(/<div class="pd-toolbar">([\s\S]*?)<div class="pd-window\b[^"]*">/)[1];
  assert.match(toolbar,/liveReferenceSet\('direction','charge'\)/);assert.match(toolbar,/liveReferenceSet\('direction','withdraw'\)/);assert.doesNotMatch(toolbar,/'all'|>全部</);assert.match(html,/>70\.00%<\/button>/);
 });
 test('one date-cell click opens all source platform rates under one provider row using exact date, direction and currency',()=>{

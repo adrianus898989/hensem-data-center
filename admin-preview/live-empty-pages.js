@@ -47,12 +47,15 @@
     const value = get(page).draft[spec.key] || '', label = E(spec.label);
     const attributes = ' aria-label="'+label+'" data-empty-field="'+spec.key+'"';
     const callback = 'HensemLiveEmpty.change(\''+page+'\',\''+spec.key+'\',this.value)';
-    return '<label class="ps-field-v4" style="flex:0 1 174px;min-width:130px;max-width:230px"><span>'+label+'</span>'+(spec.options
+    return '<label class="ps-field-v4 live-field"><span>'+label+'</span>'+(spec.options
       ? '<select'+attributes+' onchange="'+callback+'">'+spec.options.map(([key,name])=>'<option value="'+E(key)+'"'+(key===value?' selected':'')+'>'+E(name)+'</option>').join('')+'</select>'
       : '<input'+attributes+' type="'+(spec.type||'text')+'"'+(spec.type==='datetime-local'?' step="1"':' maxlength="200"')+' value="'+E(value)+'" placeholder="'+label+'" oninput="'+callback+'">')+'</label>';
   }
   function searchBar(page) {
-    return '<section class="panel ps-panel-v4" aria-label="'+E(schema[page].title)+'查询" style="padding:12px 16px"><form style="display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px" onsubmit="return false" onkeydown="HensemLiveEmpty.queryForm(\''+page+'\',this,event)">'+schema[page].fields.map(spec=>field(page,spec)).join('')+'<div class="ps-actions-v4"><button type="button" class="btn primary" onclick="HensemLiveEmpty.queryForm(\''+page+'\',this.form)">查询</button><button type="button" class="btn" onclick="HensemLiveEmpty.reset(\''+page+'\')">重置</button></div></form></section>';
+    const fields=schema[page].fields, isDate=spec=>spec.type==='datetime-local'||spec.type==='date';
+    const scope=fields.filter(spec=>!isDate(spec)).map(spec=>field(page,spec)).join('');
+    const dates=fields.filter(isDate).map(spec=>field(page,spec)).join('');
+    return '<section class="report-filter-host ps-panel-v4" aria-label="'+E(schema[page].title)+'查询" ><form class="live-filters live-business-filters" onsubmit="return false" onkeydown="HensemLiveEmpty.queryForm(\''+page+'\',this,event)"><div class="live-filter-fields">'+scope+'</div>'+(dates?'<div class="live-metric-windows"><div class="live-metric-window">'+dates+'</div></div>':'')+'<div class="ps-actions-v4 live-actions live-query-actions"><button type="button" class="btn primary" onclick="HensemLiveEmpty.queryForm(\''+page+'\',this.form)">查询</button><button type="button" class="btn" onclick="HensemLiveEmpty.reset(\''+page+'\')">重置</button></div></form></section>';
   }
   function emptyTable(headers, label, searched = false) {
     return '<div class="live-table"><table aria-label="'+E(label)+'"><thead><tr>'+headers.map(header=>'<th>'+E(header)+'</th>').join('')+'</tr></thead><tbody><tr class="live-empty-row"><td colspan="'+headers.length+'"><div class="live-empty">'+(searched?'当前筛选：':'')+'暂无可展示记录 · 未接入</div></td></tr></tbody></table></div>';

@@ -33,7 +33,7 @@ test('visible shortcuts follow adjacent report calendar periods, preserve filter
  for(const [id,start,end] of [['today','2028-03-01','2028-03-01'],['yesterday','2028-02-29','2028-02-29'],['before','2028-02-28','2028-02-28'],['week','2028-02-24','2028-03-01'],['month','2028-03-01','2028-03-01']]){
   ui.command('period',id);expectPeriod(ui,start,end,id);
  }
- const html=ui.html();assert.match(html,/申请结束日[\s\S]*?快捷日期[\s\S]*?今天[\s\S]*?昨日[\s\S]*?前日[\s\S]*?近1周[\s\S]*?近1个月[\s\S]*?国家 \/ 地区/);assert.match(html,/本月1日至今天/);
+ const html=ui.html();assert.match(html,/国家 \/ 地区[\s\S]*?申请结束日[\s\S]*?快捷日期[\s\S]*?今天[\s\S]*?昨日[\s\S]*?前日[\s\S]*?近1周[\s\S]*?近1个月[\s\S]*?查询[\s\S]*?刷新[\s\S]*?重置/);assert.match(html,/本月1日至今天/);
  ui.change('dateFrom','2028-02-26');expectPeriod(ui,'2028-02-26','2028-03-01',null);
  ui.change('dateFrom','2028-02-29');ui.change('dateTo','2028-02-29');expectPeriod(ui,'2028-02-29','2028-02-29','yesterday');
  assert.equal(calls.length,0);await ui.query();assert.equal(calls.length,1);
@@ -108,8 +108,33 @@ test('same-name source channels and verified providers keep separate rows, exact
  await ui.command('attempts',0);assert.equal(calls[2].providerKind,undefined);assert.equal(calls[2].provider,undefined);assert.match(ui.html(),/<td>raw-attempt<\/td><td>—<\/td><td>ArbPay<\/td>/);
  ui.command('back');ui.command('back');await ui.command('orders',1);assert.equal(calls[3].providerKind,'provider');assert.match(ui.html(),/master-provider/);
 });
+test('idle, in-flight, failed, retry and edited filters always leave feedback in the results region',async()=>{
+ let resolve,reject,reads=0;
+ const {ui}=fixture({request:()=>{reads++;return new Promise((ok,fail)=>{resolve=ok;reject=fail});}});
+ assert.match(ui.html(),/点击「查询」/);
+ const pending=ui.query();assert.match(ui.html(),/正在查询代付明细/);assert.doesNotMatch(ui.html(),/点击「查询」|0\.00%/);
+ reject(Error('连接超时'));await pending;
+ assert.match(ui.html(),/role="alert">查询失败（连接超时）/);assert.match(ui.html(),/data-pa-action="retry"/);
+ const retry=ui.command('retry');assert.match(ui.html(),/正在查询代付明细/);resolve(sample);await retry;
+ assert.match(ui.html(),/ArbPay/);assert.equal(reads,2);
+ const results={},form={querySelector:()=>({}),querySelectorAll:()=>[]};
+ const host={querySelector:selector=>({'.pa-filters':form,'.pa-results':results,'.payout-attempts':{}})[selector]};
+ ui.mount(host);form.oninput({target:{name:'provider',value:'Other'}});
+ assert.match(results.innerHTML,/点击「查询」/);assert.doesNotMatch(results.innerHTML,/ArbPay|0\.00%/);
+});
+test('catalog loading, denied access and missing platform scope are distinguishable from no collection',async()=>{
+ let ready=false,problem='',retries=0;
+ const {ui,calls}=fixture({catalogReady:()=>ready,catalogError:()=>problem,retryCatalog:()=>retries++});
+ assert.match(ui.html(),/正在读取平台目录/);await ui.query();assert.equal(calls.length,0);
+ problem='unavailable';assert.match(ui.html(),/平台目录读取失败/);ui.command('catalog');assert.equal(retries,1);
+ problem='';ready=true;assert.match(ui.html(),/点击「查询」/);
+ const denied=fixture({can:()=>false});assert.match(denied.ui.html(),/没有此页面的查看权限/);assert.doesNotMatch(denied.ui.html(),/pa-filters/);
+ const view=fixture({can:action=>action==='view'});assert.match(view.ui.html(),/仅有页面查看权限/);await view.ui.query();assert.equal(view.calls.length,0);
+ const empty=fixture({request:async()=>({...sample,rows:[],coverage:{state:'uncollected',completeDays:0,expectedDays:0}})});
+ await empty.ui.query();assert.match(empty.ui.html(),/没有可查询的平台或币种/);assert.doesNotMatch(empty.ui.html(),/未采集|0 \/ 0|0\.00%/);
+});
 test('verified zero, uncollected, partial, new revision, filtered no match and omitted metadata remain distinct',async()=>{
- for(const [state,zero,revisingDays,label] of [['uncollected',false,0,'尚无采集记录'],['partial',false,0,'已采集部分'],['complete',true,0,'已核验，代付尝试为 0 笔'],['complete',false,0,'当前筛选无匹配'],['complete',false,1,'展示上次核验结果']]){
+ for(const [state,zero,revisingDays,label] of [['uncollected',false,0,'暂无已核实的代付明细，暂无法计算失败率'],['partial',false,0,'已采集部分'],['complete',true,0,'已核验，代付尝试为 0 笔'],['complete',false,0,'当前筛选无匹配'],['complete',false,1,'展示上次核验结果']]){
   const {ui}=fixture({request:async()=>({...sample,rows:[],verifiedZero:zero,coverage:{state,revisingDays,expectedDays:1,completeDays:state==='complete'?1:0}})});await ui.query();assert.match(ui.html(),new RegExp(label));if(!zero)assert.doesNotMatch(ui.html(),/代付尝试为 0 笔/);
  }
  const {ui}=fixture({request:async()=>({rows:[]})});await ui.query();assert.match(ui.html(),/覆盖状态不完整/);assert.doesNotMatch(ui.html(),/代付尝试为 0 笔/);
@@ -159,4 +184,47 @@ test('host routes only the dedicated authenticated page to the fixed dedicated r
  for(const bad of [{token:'no'}, {dateTo:'2026-12-02'}, {dateTo:'2026-11-31'}, {unknownProvider:true,provider:'ArbPay'}, {providerKind:'invalid'}, {providerKind:'unknown',provider:'ArbPay'}, {providerKind:'channel',unknownProvider:true}, {operation:'attempts',orderId:'order',runId:'invalid'}])assert.throws(()=>h.api.validateAdminLiveRequest({...q,...bad}));
  const waiting=load(),handler=bridge(waiting,{roleAccess:()=>({mode:'assigned',canView:true,permissions:[page+'.view',page+'.query']})});
  const ev=handler.event('missing_detail',channelOrder);ev.data.page=page;waiting.send(ev);await new Promise(resolve=>setImmediate(resolve));assert.equal(waiting.calls.length,0);assert.match(handler.replies[0].data.error,/权限/);handler.cleanup();
+});
+
+test('mounted query buttons and Enter work without native form submission and issue one read per action',async()=>{
+ const calls=[],queryButton={},refresh={dataset:{paAction:'refresh'}},reset={dataset:{paAction:'reset'}};
+ const panel={},form={
+  querySelector:selector=>selector==='[data-pa-query]'?queryButton:selector==='[data-pa-action="refresh"]'?refresh:null,
+  reportValidity:()=>true
+ };
+ const host={querySelector:selector=>selector==='.pa-filters'?form:selector==='.payout-attempts'?panel:null};
+ let resolve;
+ const {ui}=fixture({now:'2026-12-04T03:30:00Z',paint:()=>ui.mount(host),request:q=>{
+  calls.push(q);return new Promise(ok=>{resolve=ok;});
+ }});
+ const finish=async()=>{resolve(sample);await new Promise(ok=>setImmediate(ok));};
+ function click(button){
+  button.onclick?.();
+  panel.onclick({target:{closest:selector=>selector==='[data-pa-action]'&&button.dataset?.paAction?button:null}});
+ }
+ function enter(overrides={}){
+  const event={key:'Enter',target:{tagName:'INPUT',type:'text'},defaultPrevented:false,
+   preventDefault(){this.defaultPrevented=true;},...overrides};
+  form.onkeydown(event);return event.defaultPrevented;
+ }
+ ui.mount(host);
+ assert.match(host.innerHTML,/<button type="button" data-pa-query/);
+ assert.equal(typeof queryButton.onclick,'function');
+ click(refresh);assert.equal(calls.length,0);
+ form.reportValidity=()=>false;click(queryButton);assert.equal(calls.length,0);form.reportValidity=()=>true;
+
+ // Deliver only DOM click/keydown handlers, as in the dashboard iframe with no allow-forms.
+ click(queryButton);assert.equal(calls.length,1);assert.match(host.innerHTML,/正在查询/);
+ click(queryButton);enter();assert.equal(calls.length,1);
+ await finish();assert.match(host.innerHTML,/三方统计/);
+ for(const guard of [{isComposing:true},{keyCode:229},{repeat:true},{ctrlKey:true},{altKey:true},{metaKey:true},{shiftKey:true},
+  {key:'Escape'},{target:{tagName:'SELECT',type:'select-one'}},{defaultPrevented:true}]){
+  const before=calls.length;enter(guard);assert.equal(calls.length,before,JSON.stringify(guard));
+ }
+ assert.equal(enter({target:{tagName:'INPUT',type:'date'}}),true);
+ assert.equal(calls.length,2);await finish();
+ click(refresh);assert.equal(calls.length,3);assert.deepEqual(calls[2],calls[1]);await finish();
+ click(reset);assert.equal(calls.length,3);assert.match(host.innerHTML,/点击「查询」/);
+ assert.equal(displayedDate(host.innerHTML,'dateFrom'),'2026-12-04');
+ click(refresh);assert.equal(calls.length,3);
 });

@@ -5,7 +5,7 @@ const {setup,metadata,grid,deferred}=new Function('require','__dirname',fs.readF
 const settle=async()=>{for(let i=0;i<5;i++)await new Promise(r=>setImmediate(r));};
 const vm=require('node:vm');
 function renderedFilterHandlers(h){
- const html=h.api.render(),form=html.match(/<form class="original-rates-filters"[^>]*>/)?.[0],button=html.match(/<button\b[^>]*>查询<\/button>/)?.[0];
+ const html=h.api.render(),form=html.match(/<form class="[^"]*\boriginal-rates-filters\b[^"]*"[^>]*>/)?.[0],button=html.match(/<button\b[^>]*>查询<\/button>/)?.[0];
  assert(form&&button,'the actual production filter form and query button are rendered');
  assert.match(button,/type="button"/);assert.doesNotMatch(button,/type="submit"/);
  const execute=(markup,name,event)=>{const code=markup.match(new RegExp(name+'="([^"]+)"'))?.[1];assert(code,'rendered '+name+' exists');return vm.runInNewContext(code,{HensemLiveRatesRestored:h.api,event});};

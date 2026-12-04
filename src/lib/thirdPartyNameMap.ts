@@ -274,22 +274,31 @@ const CONFIRMED_INDIA_QUERY_PROVIDER_ALIASES: readonly (readonly [string, string
   ["RAPay2INR", "RAPay"],
 ];
 
+// A complete source label confirmed to mean the same provider in every country.
+const GLOBAL_EXACT_PROVIDER_ALIASES = new Map([["ArzuPay-QR", "ArzuPay"]]);
+
 export function confirmedThirdPartyQueryNames(providers: readonly string[], country?: string, observed: readonly string[] | (() => readonly string[]) = []): string[] {
   if (!Array.isArray(providers) || providers.length > 200) throw Error("三方筛选名称过多，请缩小范围");
   const valid = (name: unknown): name is string => typeof name === "string" && name.trim().length > 0 && name.length <= 200 && !/[\u0000-\u001f\u007f]/.test(name);
   if (providers.some(name => !valid(name))) throw Error("三方筛选名称无效");
   if (!providers.length) return [];
   const pakistan = isPakistanProviderScope(country);
-  const aliases = pakistan ? PAKISTAN_QUERY_PROVIDER_ALIASES : CONFIRMED_INDIA_QUERY_PROVIDER_ALIASES;
-  if (!pakistan && !/^(?:IN|INDIA|印度(?:线下)?(?:盘口)?|香港|红膏蟹|紅膏蟹|HK_TEAM|HONG_KONG|GAME66_HK|RED_CRAB|GAME66_RED_CRAB)$/i.test(String(country || "").trim())) return [...providers];
+  const india = /^(?:IN|INDIA|印度(?:线下)?(?:盘口)?|香港|红膏蟹|紅膏蟹|HK_TEAM|HONG_KONG|GAME66_HK|RED_CRAB|GAME66_RED_CRAB)$/i.test(String(country || "").trim());
+  const aliases = pakistan ? PAKISTAN_QUERY_PROVIDER_ALIASES : india ? CONFIRMED_INDIA_QUERY_PROVIDER_ALIASES : [];
+  const names = new Set(providers);
+  const selectedCount = names.size;
+  for (const [raw, canonical] of GLOBAL_EXACT_PROVIDER_ALIASES) {
+    if (names.has(raw) || names.has(canonical)) { names.add(raw); names.add(canonical); }
+  }
   const wanted = new Set(providers.map(name => canonicalThirdPartyName(name, country)));
   const affected = new Set(aliases.map(([, canonical]) => canonical).filter(name => wanted.has(name)));
-  if (!affected.size) return [...providers];
-  const observedNames = typeof observed === "function" ? observed() : observed;
-  if (!Array.isArray(observedNames) || observedNames.length > 10000) throw Error("三方原始名称过多，请缩小范围");
-  const names = new Set(providers);for (const name of affected) names.add(name);
-  for (const [raw, canonical] of aliases) if (affected.has(canonical)) names.add(raw);
-  for (const raw of observedNames) if (typeof raw === "string" && raw.trim() && affected.has(canonicalThirdPartyName(raw, country))) names.add(raw);
+  if (!affected.size && names.size === selectedCount) return [...providers];
+  if (affected.size) {
+    const observedNames = typeof observed === "function" ? observed() : observed;
+    if (!Array.isArray(observedNames) || observedNames.length > 10000) throw Error("三方原始名称过多，请缩小范围");
+    for (const [raw, canonical] of aliases) if (affected.has(canonical)) { names.add(raw); names.add(canonical); }
+    for (const raw of observedNames) if (typeof raw === "string" && raw.trim() && affected.has(canonicalThirdPartyName(raw, country))) names.add(raw);
+  }
   if (names.size > 200 || [...names].some(name => !valid(name))) throw Error("三方筛选名称过多或无效，请缩小范围");
   return [...names].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
 }
@@ -958,6 +967,8 @@ const CONFIRMED_DISPLAY_ALIASES: Record<string, string> = {
 export function canonicalThirdPartyName(value: string, country?: string): string {
   const raw = normalizeCell(value);
   if (!raw) return "未知三方";
+  const globalAlias = GLOBAL_EXACT_PROVIDER_ALIASES.get(raw);
+  if (globalAlias) return globalAlias;
 
   const businessStripped = stripBusinessSuffix(raw);
   const strippedRaw = stripThirdPartyTypeSuffix(businessStripped);

@@ -110,13 +110,13 @@ test('history identifier queries do not invent yesterday or growth',async()=>{
  const h=harness(),s=summary({previous:null,comparison:null,startDate:null,endDate:null,changes:{}});
  h.root.workorderOperationsClearDates();h.root.workorderOperationsSet('workorderNo','WORK-1',false);response(h,s);await h.module.load(true);
  assert.match(h.html(),/完整编号历史范围/);assert.match(h.html(),/完整编号历史查询，不作日期对比/);
- assert.doesNotMatch(h.html(),/昨日|NaN|Infinity/);assert.match(plain(card(h.html(),'ticketCount')),/前期：— 笔 · — INR/);
+ assert.doesNotMatch(h.html().split('</form>').at(-1),/昨日|NaN|Infinity/);assert.match(plain(card(h.html(),'ticketCount')),/前期：— 笔 · — INR/);
 });
 test('compact primary filters expose business status and both order searches, with India-only unknown filters supported',async()=>{
  const h=harness();response(h);await h.module.load();
- const primary=h.html().split('<div class="wo-filter-grid wo-records-primary">')[1].split('<div class="wo-filter-grid wo-more"')[0];
+ const primary=h.html().split('<form class="live-business-filters"')[1].split('</form>')[0];
  for(const label of ['工单业务','工单状态','工单号','支付订单号','提交开始日期','提交结束日期'])assert.match(primary,new RegExp('aria-label="'+label+'"'));
- assert.match(primary,/class="wo-filter-dates"/);assert.match(h.html(),/class="wo-filter-grid wo-more" hidden/);
+ assert.match(primary,/class="wo-filter-dates live-metric-windows"/);assert.match(h.html(),/class="wo-filter-grid wo-more" hidden/);
  const calls=h.calls.length;h.root.workorderOperationsMore();h.root.workorderOperationsSet('kyc','unknown',false);h.root.workorderOperationsSet('utrMatch','unknown',false);assert.equal(h.calls.length,calls);
  await h.module.load(true);assert.equal(h.calls.at(-1).filters.kyc,'unknown');assert.equal(h.calls.at(-1).filters.utrMatch,'unknown');
  for(const page of ['workorder_reconciliation','workorder_workload','workorder_operation_logs']){h.setPage(page);h.respond({rows:[],total:0});await h.module.load();assert.match(h.html(),/aria-label="支付订单号"/);assert.equal((h.html().match(/aria-label="UTR"/g)||[]).length,1);}

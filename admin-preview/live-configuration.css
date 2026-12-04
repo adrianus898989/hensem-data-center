@@ -321,6 +321,15 @@ body.live-admin .wo-filter-actions>div{display:flex;gap:6px;flex-wrap:wrap}
 body.live-admin .wo-filter-actions .btn{height:28px;padding:0 10px;font-size:11px}
 body.live-admin .wo-note{font-size:11px;color:#617b9e;line-height:1.6;margin:8px 0 12px}
 body.live-admin .wo-filter-panel .wo-note{margin-bottom:0}
+body.live-admin .wo-filter-panel .wo-filter-actions,
+body.live-admin .wo-filter-panel .wo-note,
+body.live-admin .withdraw-toolbar .withdraw-command-row{grid-column:1 / -1;min-width:0}
+body.live-admin .wo-filter-panel .wo-filter-actions{order:4;flex-wrap:wrap}
+body.live-admin .wo-filter-panel .wo-note{order:5}
+body.live-admin .wo-filter-panel .wo-filter-dates.live-metric-windows{grid-column:1 / -1}
+body.live-admin .wo-filter-panel .live-date-shortcuts{align-items:center}
+body.live-admin .wo-filter-panel .live-date-shortcuts button[aria-pressed=true]{background:var(--rp-tint,#e7f3f5);border-color:var(--rp-accent,#096a80);color:var(--rp-accent,#096a80)}
+body.live-admin .withdraw-toolbar .withdraw-command-row{order:4}
 body.live-admin .wo-loading{font-size:12px;padding:8px 12px;color:#536d99}
 body.live-admin .wo-records-table table{min-width:2100px}
 body.live-admin .wo-workload-table table{min-width:1500px}
