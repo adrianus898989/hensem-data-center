@@ -119,6 +119,15 @@ test('exact ArzuPay mapping deduplicates before aggregation and keeps raw attemp
     assert.deepEqual([row.failureRate,row.failureShare,Number(row.orderAmount),Number(row.failedOrderAmount),Number(row.failedAmount)],[2/3,0.5,700,500,5]);
     assert.equal((await read({...old,providerKind:'channel'})).rows[0].submitted,1);
     assert.deepEqual((await read({...old,operation:'orders'})).rows.map(r=>r.orderId),['retries','same-name-channel']);
+    const failures=await read({...old,operation:'failures'});
+    assert.deepEqual(failures,await read({...named,operation:'failures'}));
+    assert.deepEqual([failures.total,failures.failedOrders,failures.withReason],[2,1,2]);
+    assert.deepEqual(failures.rows.map(r=>[r.provider,r.rawProvider,r.orderFailedAttempts]),[
+      ['ArzuPay','ArzuPay-QR',2],['ArzuPay','ArzuPay',2]]);
+    const channel=await read({...old,providerKind:'channel',operation:'failures'});
+    assert.deepEqual(channel.rows.map(r=>[r.orderId,r.providerKind,r.rawProvider,r.channel]),
+      [['same-name-channel','channel',null,'ArzuPay-QR']]);
+    assert.equal((await read({...named,provider:'ArzuPayINR',operation:'failures'})).total,1);
     const trace=await read({...scope,operation:'attempts',runId:uuid(400),orderId:'retries'});
     assert.deepEqual(trace.rows.map(r=>r.provider),['ArzuPay-QR','ArzuPay','ArzuPayINR']);
   } finally { await db.exec('rollback'); }
@@ -195,14 +204,51 @@ test('drilldown preserves all retry providers, master identities, empty orders, 
   assert.equal((await read({...args,limit:1,offset:1})).rows[0].provider,'BussPay');
 });
 
+test('failure pages count unique visible attempts, retain nulls, and paginate without repeating tied timestamps',async()=>{
+  await db.exec('begin; reset role');
+  try {
+    await db.exec("update private.payout_attempts set failure_reason=null,status_at=null,submitted_at=null where attempt_id='M1'");
+    await db.exec('set role authenticated');
+    await asRole('assigned');
+    const scope={operation:'failures',provider:'PayA'};
+    const first=await read({...scope,limit:2});
+    const second=await read({...scope,limit:2,offset:2});
+    const last=await read({...scope,limit:2,offset:4});
+    const past=await read({...scope,limit:2,offset:6});
+    for(const page of [first,second,last,past]) {
+      assert.deepEqual([page.total,page.failedOrders,page.withReason,page.coverage.state],[6,2,5,'partial']);
+    }
+    assert.deepEqual([first.hasMore,second.hasMore,last.hasMore,past.hasMore],[true,true,false,false]);
+    const all=[...first.rows,...second.rows,...last.rows];
+    assert.equal(new Set(all.map(r=>JSON.stringify([r.runId,r.orderId,r.attemptId]))).size,6);
+    assert.deepEqual(Object.keys(all[0]).sort(),['runId','orderId','attemptId','platformId','platform','country','currency',
+      'localDate','timezone','source','appliedAt','orderAmount','orderFailedAttempts','provider','providerKind',
+      'rawProvider','channel','subOrderNo','thirdPartyOrderNo','status','sourceStatus','operator','submittedAt',
+      'statusAt','amount','failureReason'].sort());
+    const vn=all.find(r=>r.currency==='VND');
+    assert.deepEqual([vn.orderId,vn.platform,vn.orderFailedAttempts,vn.amount,vn.orderAmount],['M1','V',1,null,null]);
+    assert(all.filter(r=>r.currency==='INR').every(r=>r.orderFailedAttempts===5 && r.status==='failed'));
+    assert.equal(last.rows.at(-1).failureReason,null);
+    assert.equal(last.rows.at(-1).statusAt,null);
+    assert.deepEqual(past.rows,[]);
+    assert.equal((await read({...scope,orderId:'M1',country:'IN',currency:'INR'})).total,5);
+    assert.equal((await read({operation:'failures',orderId:'secret'})).total,0);
+    const absent=await read({...scope,country:'ID'});
+    assert.equal(absent.total,0);assert.equal(absent.coverage.state,'uncollected');
+  } finally { await db.exec('rollback'); }
+});
+
 test('direct RPC denies legacy, revoked session, wrong page, missing grants and guessed/superseded runs',async()=>{
   await asRole('legacy'); await assert.rejects(()=>read(),{code:'42501'});
   await asRole('assigned',[page+'.view']); await assert.rejects(()=>read(),{code:'42501'});
   await asRole('assigned',[page+'.view',page+'.query']);
   await assert.rejects(()=>read({operation:'orders'}),{code:'42501'});
+  await assert.rejects(()=>read({operation:'failures'}),{code:'42501'});
   await asRole('assigned');
   await assert.rejects(()=>read({},'overview'),{code:'42501'});
   await assert.rejects(()=>read({platformId:uuid(5)}),{code:'42501'});
+  await assert.rejects(()=>read({operation:'failures',platformId:uuid(5)}),{code:'42501'});
+  await assert.rejects(()=>read({operation:'failures',runId:uuid(107)}),{code:'22023'});
   for (const n of [107,102,103]) await assert.rejects(()=>read({operation:'attempts',runId:uuid(n),orderId:'M1'}),{code:'42501'});
   await assert.rejects(()=>read({operation:'attempts',runId:uuid(104),orderId:'Y1',dateFrom:'2026-12-02',dateTo:'2026-12-02'}),{code:'42501'});
   await assert.rejects(()=>read({dateTo:'2027-01-01'}),{code:'22023'});

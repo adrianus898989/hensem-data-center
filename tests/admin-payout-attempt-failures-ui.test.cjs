@@ -28,6 +28,44 @@ function expectPeriod(ui,from,to,highlight){
  const html=ui.html();assert.equal(displayedDate(html,'dateFrom'),from);assert.equal(displayedDate(html,'dateTo'),to);
  assert.deepEqual([...html.matchAll(/data-period="([^"]+)" aria-pressed="true"/g)].map(m=>m[1]),highlight?[highlight]:[]);
 }
+test('summary sorting switches direction locally, keeps missing values last and drills into the original row',async()=>{
+ const rows=[
+  {...row,provider:'A10',currency:'VND',failed:2,failedAmount:'9007199254740993.1',failedAmountMissing:0},
+  {...row,provider:'Z',failed:4,failedAmount:'9007199254740993.1000000001',failedAmountMissing:0},
+  {...row,provider:'A2',providerKind:'channel',failed:1,failedAmount:'9007199254740993.1000000002',failedAmountMissing:0},
+  {...row,provider:'B',failed:0,failedAmount:'99999999999999999999',failedAmountMissing:1,failureRate:null},
+  {...row,provider:null,currency:'VND',failed:0,failedAmount:'0',failedAmountMissing:0,failureRate:null}
+ ];
+ const calls=[],panel={},form={querySelector:()=>null},scroll={scrollLeft:137},details={open:true};
+ const region={querySelector:q=>q==='.pa-table'?scroll:q==='details'?details:{focus(){}}};
+ const host={querySelector:q=>q==='.pa-filters'?form:q==='.payout-attempts'?panel:region};
+ const {ui}=fixture({request:async q=>{calls.push(q);return q.operation==='summary'?{...sample,rows}:{rows:[],hasMore:false};}});
+ await ui.query();ui.mount(host);
+ const indices=()=>[...ui.html().matchAll(/data-pa-action="orders" data-index="(\d+)"/g)].map(m=>Number(m[1]));
+ function click(key){
+  panel.onclick({target:{closest:q=>q==='[data-pa-sort]'?{dataset:{paSort:key},closest:()=>scroll}:null}});
+  assert.equal(scroll.scrollLeft,137);assert.equal(details.open,true);assert.equal(calls.length,1);
+ }
+ const keys=[...ui.html().matchAll(/data-pa-sort="([^"]+)"/g)].map(m=>m[1]);
+ assert.deepEqual(keys,['provider','currency','submitted','success','failed','pending','other','orders','failedOrders','failureRate','failureShare','successAmount','failedAmount','orderAmount','failedOrderAmount']);
+ for(const key of keys){
+  click(key);
+  assert.deepEqual([...ui.html().matchAll(/<th scope="col" aria-sort="(ascending|descending)"><button[^>]+data-pa-sort="([^"]+)"/g)].map(m=>[m[1],m[2]]),[[['provider','currency'].includes(key)?'ascending':'descending',key]]);
+ }
+ click('provider');assert.deepEqual(indices(),[2,0,3,1,4]);click('provider');assert.deepEqual(indices(),[1,3,0,2,4]);
+ click('failed');assert.deepEqual(indices(),[1,0,2,3,4]);click('failed');assert.deepEqual(indices(),[3,4,2,0,1]);
+ click('failureRate');click('failureRate');assert.deepEqual(indices().slice(-2),[3,4]);
+ click('failedAmount');assert.deepEqual(indices(),[2,1,3,0,4]);
+ click('failedAmount');assert.deepEqual(indices(),[1,2,3,4,0]);
+ assert.match(ui.html(),/1 \/ 5/);assert.match(ui.html(),/缺 1 笔金额/);
+ assert.deepEqual(rows.map(r=>r.provider),['A10','Z','A2','B',null]);
+ await ui.command('orders',indices()[1]);assert.equal(calls[1].provider,'A2');assert.equal(calls[1].providerKind,'channel');assert.equal(calls[1].currency,'INR');
+ ui.command('back');assert.deepEqual(indices(),[1,2,3,4,0]);
+ const failureIndices=[...ui.html().matchAll(/data-pa-action="failures" data-index="(\d+)"/g)].map(m=>Number(m[1]));
+ assert.deepEqual(failureIndices,[1,2,0]);
+ await ui.command('failures',failureIndices[1]);assert.equal(calls[2].operation,'failures');assert.equal(calls[2].provider,'A2');
+ assert.equal(calls[2].providerKind,'channel');assert.equal(calls[2].currency,'INR');
+});
 test('visible shortcuts follow adjacent report calendar periods, preserve filters and wait for explicit query',async()=>{
  const {ui,calls}=fixture({now:'2028-03-01T01:00:00Z'});ui.change('country','IN');ui.change('platformId',ar.id);ui.change('currency','USDT');ui.change('unknownProvider',true);
  for(const [id,start,end] of [['today','2028-03-01','2028-03-01'],['yesterday','2028-02-29','2028-02-29'],['before','2028-02-28','2028-02-28'],['week','2028-02-24','2028-03-01'],['month','2028-03-01','2028-03-01']]){
@@ -227,4 +265,42 @@ test('mounted query buttons and Enter work without native form submission and is
  click(reset);assert.equal(calls.length,3);assert.match(host.innerHTML,/点击「查询」/);
  assert.equal(displayedDate(host.innerHTML,'dateFrom'),'2026-12-04');
  click(refresh);assert.equal(calls.length,3);
+});
+
+test('failure count opens individual failures and reasons under the exact group; order history returns to the same page',async()=>{
+ const reads=[];let detailAllowed=true,failNext=false;
+ const failedRow={...row,provider:'Arb-UPI',providerKind:'channel',submitted:23394,failed:790};
+ const zero={...row,provider:'No failures',failed:0};
+ const record={...order,platformId:platform.id,platform:'YASH.BET',source:'KB',orderId:'WD-500',runId:'v1',orderFailedAttempts:2,sourceStatus:'Rejected',status:'failed',timezone:'Asia/Kolkata',amount:null};
+ const {ui}=fixture({can:action=>action!=='detail'||detailAllowed,request:async q=>{
+  reads.push(q);
+  if(q.operation==='summary')return {...sample,rows:[failedRow,zero]};
+  if(q.operation==='attempts')return {rows:[{attemptId:'first',status:'failed',failureReason:'拒绝'},{attemptId:'later',provider:'Another provider',status:'success'}],hasMore:false};
+  if(q.offset&&failNext){failNext=false;throw Error('暂时不可用');}
+  return {total:790,failedOrders:775,withReason:518,rows:[{...record,subOrderNo:q.offset?'second-page':'first-page',failureReason:'拒绝 <code>'},{...record,subOrderNo:'retry-2',failureReason:null}],hasMore:q.offset===0};
+ }});
+ ui.change('country','IN');await ui.query();
+ const summary=ui.html();assert.match(summary,/查看失败记录：源站通道 · Arb-UPI · INR · 790 次/);
+ assert.equal((summary.match(/data-pa-action="failures"/g)||[]).length,1);
+ assert.equal(ui.command('failures',1),undefined);assert.equal(reads.length,1);
+ await ui.command('failures',0);
+ const first=ui.html();assert.match(first,/失败 790 次 · 涉及 775 张主单 · 已记录原因 518 次/);
+ assert.match(first,/拒绝 &lt;code&gt;/);assert.match(first,/未采集到原因/);assert.match(first,/first-page/);
+ assert.deepEqual([reads[1].operation,reads[1].country,reads[1].provider,reads[1].providerKind,reads[1].currency],['failures','IN','Arb-UPI','channel','INR']);
+ failNext=true;await ui.command('next');assert.match(ui.html(),/暂时不可用/);
+ await ui.command('retry');assert.equal(reads.at(-1).offset,30);assert.match(ui.html(),/second-page/);
+ await ui.command('attempts',0);
+ const attemptRequest=reads.at(-1);assert.equal(attemptRequest.orderId,'WD-500');assert.equal(attemptRequest.provider,undefined);assert.equal(attemptRequest.providerKind,undefined);
+ assert.match(ui.html(),/Another provider/);assert.match(ui.html(),/返回失败记录/);
+ const readCount=reads.length;ui.command('back');assert.match(ui.html(),/second-page/);ui.command('back');assert.equal(ui.html(),summary);assert.equal(reads.length,readCount);
+ detailAllowed=false;assert.doesNotMatch(ui.html(),/data-pa-action="failures"/);ui.command('failures',0);assert.equal(reads.length,readCount);
+});
+
+test('late failure detail cannot populate another group after a change of scope',async()=>{
+ let resolve;
+ const {ui}=fixture({request:q=>q.operation==='summary'?Promise.resolve(sample):new Promise(ok=>{resolve=ok;})});
+ await ui.query();const loading=ui.command('failures',0);assert.match(ui.html(),/正在读取失败记录/);
+ ui.change('provider','Changed');
+ resolve({rows:[{orderId:'previous-private-order'}],hasMore:false,total:1,failedOrders:1,withReason:0});
+ await loading;assert.doesNotMatch(ui.html(),/previous-private-order|正在读取失败记录/);
 });

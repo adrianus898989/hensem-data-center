@@ -91,11 +91,11 @@ export function validateAdminLiveRequest(input:unknown):Record<string,unknown> {
   }
   if(p.action==="collectorControl")return validateCollectorControlRequest(p);
   if(p.action==="payoutAttempts"){
-    const summary=p.operation==="summary",orders=p.operation==="orders",attempts=p.operation==="attempts";
+    const summary=p.operation==="summary",orders=p.operation==="orders",attempts=p.operation==="attempts",failures=p.operation==="failures";
     const fields=["action","operation","dateFrom","dateTo","country","currency","platformId","provider","providerKind","unknownProvider"];
     if(!summary)fields.push("limit","offset","orderId");
     if(attempts)fields.push("runId");
-    if(!summary&&!orders&&!attempts||Object.keys(p).some(key=>!fields.includes(key)))throw Error("代付尝试查询参数无效");
+    if(!summary&&!orders&&!attempts&&!failures||Object.keys(p).some(key=>!fields.includes(key)))throw Error("代付尝试查询参数无效");
     for(const date of [p.dateFrom,p.dateTo]){
       if(typeof date!=="string"||!/^20\d{2}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(Date.parse(date))||new Date(date).toISOString().slice(0,10)!==date)throw Error("申请日期无效");
     }

@@ -8,7 +8,9 @@ create or replace view private.payout_attempt_attribution with (security_invoker
          coalesce(private.dashboard_global_exact_provider_alias(coalesce(names.provider,names.channel)),
                   names.provider,names.channel) as provider,
          case when names.provider is not null then 'provider'
-              when names.channel is not null then 'channel' else 'unknown' end as provider_kind
+              when names.channel is not null then 'channel' else 'unknown' end as provider_kind,
+         a.attempt_id, coalesce(a.status_at,a.submitted_at) as event_at,
+         nullif(btrim(a.failure_reason),'') is not null as has_reason
   from private.payout_attempts a
   cross join lateral (values (nullif(btrim(a.provider),''),nullif(btrim(a.channel),''))) names(provider,channel);
 revoke all on private.payout_attempt_attribution from public,anon,authenticated,service_role;
@@ -90,7 +92,8 @@ begin
       or octet_length(p_request::text) > 8192
       or p_request-array['operation','dateFrom','dateTo','country','platformId','currency','provider',
                          'providerKind','unknownProvider','orderId','runId','limit','offset'] <> '{}'::jsonb
-      or op is null or op not in ('summary','orders','attempts')
+      or op is null or op not in ('summary','orders','attempts','failures')
+      or (op='failures' and p_request ? 'runId')
       or exists (select 1 from jsonb_each(p_request - array['unknownProvider','limit','offset']) e
                  where jsonb_typeof(e.value) not in ('string','null') or length(e.value #>> '{}') > 256
                     or (e.value #>> '{}') ~ '[[:cntrl:]]')
@@ -244,7 +247,46 @@ begin
   if requested_run is not null and not (requested_run=any(visible_ids)) then
     raise exception using errcode='42501', message='platform_denied';
   end if;
-  if op='orders' then
+  if op='failures' then
+    -- Count only confirmed failed attempts in the same published heads as the
+    -- summary. Keep the full scope counts even for pages past the last row.
+    with matched as materialized (
+      select a.run_id,a.order_id,a.attempt_id,a.provider,a.provider_kind,a.event_at,a.has_reason,
+             count(*) over (partition by a.run_id,a.order_id) as order_failures
+      from private.payout_attempt_attribution a
+      where a.run_id=any(visible_ids) and a.status='failed'
+        and (requested_order is null or a.order_id=requested_order)
+        and (provider_filter is null or a.provider=provider_filter)
+        and (kind_filter is null or a.provider_kind=kind_filter)
+        and (not unknown_only or a.provider is null)
+    ), totals as (
+      select count(*) as total,count(distinct (run_id,order_id)) as failed_orders,
+             count(*) filter (where has_reason) as with_reason from matched
+    ), page as materialized (
+      select * from matched order by event_at desc nulls last,run_id,order_id,attempt_id
+      limit page_limit offset page_offset
+    ), details as (
+      select p.event_at,p.run_id,p.order_id,p.attempt_id,
+             jsonb_build_object('runId',p.run_id,'orderId',p.order_id,'attemptId',p.attempt_id,
+               'platformId',h.platform_id,'platform',h.platform,'country',h.country,'currency',h.currency,
+               'localDate',h.local_date,'timezone',h.timezone,'source',h.source,'appliedAt',o.applied_at,
+               'orderAmount',o.amount::text,'orderFailedAttempts',p.order_failures,
+               'provider',p.provider,'providerKind',p.provider_kind,'rawProvider',a.provider,
+               'channel',a.channel,'subOrderNo',a.sub_order_no,'thirdPartyOrderNo',a.third_party_order_no,
+               'status',a.status,'sourceStatus',a.source_status,'operator',a.operator_name,
+               'submittedAt',a.submitted_at,'statusAt',a.status_at,'amount',a.amount::text,
+               'failureReason',nullif(btrim(a.failure_reason),'')) as row_data
+      from page p
+      join jsonb_to_recordset(heads) as h(run_id uuid,platform_id uuid,platform text,country text,
+           currency text,local_date date,timezone text,source text) on h.run_id=p.run_id
+      join private.payout_attempt_orders o on (o.run_id,o.order_id)=(p.run_id,p.order_id)
+      join private.payout_attempts a on (a.run_id,a.order_id,a.attempt_id)=(p.run_id,p.order_id,p.attempt_id)
+    )
+    select jsonb_build_object('coverage',coverage,'total',t.total,'failedOrders',t.failed_orders,
+      'withReason',t.with_reason,'hasMore',t.total>page_offset::bigint+page_limit,
+      'rows',coalesce((select jsonb_agg(row_data order by event_at desc nulls last,run_id,order_id,attempt_id)
+                      from details),'[]'::jsonb)) into result from totals t;
+  elsif op='orders' then
     with first_page as materialized (
       select o.*,h.platform_id,h.platform,h.country,h.currency,h.local_date,h.timezone,h.source
       from jsonb_to_recordset(heads) as h(run_id uuid,platform_id uuid,platform text,country text,
@@ -316,7 +358,7 @@ begin
   end if;
   if access->>'mode'='assigned' then
     required:=array[p_page||'.view',p_page||'.query'];
-    if p_request->>'operation' in ('orders','attempts') then required:=array_append(required,p_page||'.detail'); end if;
+    if p_request->>'operation' is distinct from 'summary' then required:=array_append(required,p_page||'.detail'); end if;
     if not coalesce((access->'permissions') ?& required,false) then
       raise exception using errcode='42501',message='role_permission_denied';
     end if;
