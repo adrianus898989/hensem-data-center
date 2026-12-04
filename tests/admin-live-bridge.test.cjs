@@ -39,6 +39,22 @@ function bridge(h, options={}) {
   return {replies,child,event,cleanup,replaceSource:value=>currentSource=value,replaceChannel:value=>currentChannel=value};
 }
 
+test('payout failure rows use a scoped detail read with bounded paging',async()=>{
+  const page='payout_attempt_failures',q={action:'payoutAttempts',operation:'failures',dateFrom:'2026-12-03',
+    dateTo:'2026-12-03',country:'IN',currency:'INR',provider:'Arb-UPI',providerKind:'provider',limit:30,offset:60};
+  const h=load();
+  await h.api.adminLiveRequest(session,q,undefined,{assigned:true,page});
+  assert(h.calls[0].url.endsWith('/rpc/dashboard_payout_attempt_failures'));
+  const {action,...params}=q;
+  assert.deepEqual(JSON.parse(h.calls[0].init.body),{p_page:page,p_request:params});
+  for(const fields of [{limit:101},{offset:-1},{runId:query.platformId},{catalog:{platforms:[]}}])
+    assert.throws(()=>h.api.validateAdminLiveRequest({...q,...fields}));
+  const ui=load(),handler=bridge(ui,{roleAccess:()=>({mode:'assigned',canView:true,permissions:[page+'.view',page+'.query']})});
+  const event=handler.event('missing_failure_detail',q);event.data.page=page;ui.send(event);await flush();
+  assert.equal(ui.calls.length,0);assert.match(handler.replies[0].data.error,/权限/);
+  handler.cleanup();
+});
+
 test('request validation rejects unknown methods, fields, dates, oversized filters and paging values',()=>{
   const {api}=load();assert.equal(api.validateAdminLiveRequest(query).limit,20);
   for(const input of [null,[],{}, {...query,action:'execute_sql'}, {...query,token:'ignored'}, {...query,platformId:'all'}, {...query,startAt:'2026-09-22'}, {...query,endAt:query.startAt}, {...query,endAt:'2026-11-23T00:00:00Z'}, {...query,direction:'delete'}, {...query,status:'drop'}, {...query,providers:Array(201).fill('p')}, {...query,providers:[{}]}, {...query,orderNumber:'x'.repeat(201)}, {...query,offset:-1}, {...query,offset:1.5}, {...query,limit:1000}, {...query,limit:'20'}, {...query,limit:[20]}, {...query,amountMin:100,amountMax:50}, {...query,startAt:'2026-02-30T00:00:00Z',endAt:'2026-03-05T00:00:00Z'}, {...query,amountMin:NaN}, {...query,amountMax:-1}])assert.throws(()=>api.validateAdminLiveRequest(input));

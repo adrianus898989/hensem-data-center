@@ -23,3 +23,117 @@
 .payout-attempts .pa-panel summary { cursor: pointer; }
 .payout-attempts .pa-panel details p { margin: 7px 0; line-height: 1.5; }
 .payout-attempts .pa-pager { justify-content: flex-end; }
+.payout-attempts .pa-table .pa-sort { display: inline-flex; align-items: center; gap: 3px; padding: 2px 0; border: 0; background: transparent; color: inherit; font: inherit; white-space: nowrap; cursor: pointer; }
+.payout-attempts .pa-sort span { color: #647a89; }
+.payout-attempts .pa-sort:hover, .payout-attempts .pa-table th[aria-sort] .pa-sort { color: #07576a; }
+.payout-attempts .pa-sort:focus-visible { outline: 2px solid #096a80; outline-offset: 2px; }
+
+.payout-attempts .pa-record-link {
+  border: 0; background: transparent; color: #086b80; font: inherit;
+  padding: 3px 0; cursor: pointer; text-decoration: underline; text-underline-offset: 3px;
+}
+.payout-attempts .pa-record-link:focus-visible { outline: 2px solid #086b80; outline-offset: 2px; }
+.payout-attempts .pa-failure-counts { padding: 0 14px 8px; color: #526b79; font-size: 12px; }
+.payout-attempts .pa-failures :is(th,td):nth-child(3) { text-align: left; }
+.payout-attempts .pa-failure-reason { display: block; min-width: 12ch; max-width: 44ch; white-space: normal; overflow-wrap: anywhere; }
+
+.payout-attempts, .payout-attempts .pa-results, .payout-attempts .pa-panel {
+  min-width: 0;
+  max-width: 100%;
+}
+.payout-attempts .report-filter-host {
+  container: payout-filter / inline-size;
+  margin-bottom: 8px;
+}
+#page .payout-attempts .report-filter-host .pa-filters.live-business-filters {
+  display: grid;
+  grid-template-columns: minmax(350px, 1fr) minmax(230px, 260px) fit-content(90px) max-content max-content;
+  grid-template-areas: "scope time zone presets actions";
+  align-items: end;
+  gap: 6px 12px;
+  padding: 9px 12px;
+  margin: 0;
+}
+#page .payout-attempts .report-filter-host .pa-filters.live-business-filters > .live-filter-fields {
+  grid-area: scope;
+  display: grid;
+  grid-template-columns: minmax(80px, 1fr) minmax(96px, 1.35fr) minmax(52px, .6fr) minmax(90px, 1.2fr);
+  gap: 5px 8px;
+}
+#page .payout-attempts .report-filter-host .pa-filters.live-business-filters .live-metric-windows {
+  display: contents;
+}
+#page .payout-attempts .report-filter-host .pa-filters.live-business-filters .live-metric-window {
+  grid-area: time;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+#page .payout-attempts .report-filter-host .pa-filters.live-business-filters .live-metric-zone {
+  grid-area: zone;
+  align-self: end;
+  padding-bottom: 7px;
+}
+#page .payout-attempts .report-filter-host .pa-filters.live-business-filters .live-date-shortcuts {
+  grid-area: presets;
+}
+#page .payout-attempts .report-filter-host .pa-filters.live-business-filters .live-query-actions {
+  grid-area: actions;
+  justify-content: flex-end;
+}
+#page .payout-attempts .report-filter-host .pa-filters.live-business-filters :is(.live-field,.live-metric-endpoint) {
+  display: grid;
+  align-content: end;
+  gap: 3px;
+}
+#page .payout-attempts .report-filter-host .pa-filters.live-business-filters :is(.live-field,.live-metric-endpoint) > :is(label,span) {
+  margin: 0;
+  line-height: 15px;
+}
+#page .payout-attempts .report-filter-host .pa-filters.live-business-filters :is(input:not([type="checkbox"]),select,.btn) {
+  box-sizing: border-box;
+  height: 32px;
+  min-height: 32px;
+}
+#page .payout-attempts .report-filter-host .pa-filters.live-business-filters .btn {
+  font-size: 12px;
+  padding-inline: 8px;
+}
+#page .payout-attempts .pa-table :is(th,td) { padding-inline: 6px; }
+@media (min-width: 1120px) {
+  .payout-attempts .pa-table th { white-space: normal; min-width: 4ch; }
+}
+
+@container payout-filter (max-width: 1145px) {
+  #page .payout-attempts .report-filter-host .pa-filters.live-business-filters {
+    grid-template-columns: minmax(350px, 1fr) minmax(230px, 285px) max-content;
+    grid-template-areas: "scope time zone" "presets presets actions";
+  }
+}
+@container payout-filter (max-width: 835px) {
+  #page .payout-attempts .report-filter-host .pa-filters.live-business-filters {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "scope scope" "time zone" "presets actions";
+  }
+}
+@container payout-filter (max-width: 560px) {
+  #page .payout-attempts .report-filter-host .pa-filters.live-business-filters {
+    grid-template-areas: "scope scope" "time time" "presets presets" "zone actions";
+    gap: 6px 8px;
+    padding: 8px 10px;
+  }
+  #page .payout-attempts .report-filter-host .pa-filters.live-business-filters > .live-filter-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+#page .payout-attempts .pa-filters .pa-unknown {
+  grid-column: 1 / -1;
+  justify-self: start;
+  min-height: 24px;
+}
+@container payout-filter (min-width: 1146px) {
+  #page .payout-attempts .report-filter-host .pa-filters:has(.pa-unknown) > .live-filter-fields {
+    grid-row: 1 / span 2;
+  }
+}

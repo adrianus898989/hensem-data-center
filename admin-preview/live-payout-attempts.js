@@ -30,11 +30,59 @@
   const v=type=>parts.find(part=>part.type===type).value;
   return v('year')+'-'+v('month')+'-'+v('day');
  }
- function table(headers,rows,description){
-  return '<div class="pa-table" tabindex="0" role="region" aria-label="'+escape(description)+'"><table><thead><tr>'+headers.map(h=>'<th scope="col">'+escape(h)+'</th>').join('')+'</tr></thead><tbody>'+
+ const summaryColumns=[
+  ['provider','三方 / 源站通道','text'],['currency','币种','text'],
+  ['submitted','提交'],['success','成功'],['failed','失败'],['pending','待回调'],['other','其他'],['orders','涉及主单'],['failedOrders','失败主单'],
+  ['failureRate','自身失败率'],['failureShare','占全部失败'],
+  ['successAmount','成功尝试金额','amount'],['failedAmount','失败尝试金额','amount'],['orderAmount','去重主单金额','amount'],['failedOrderAmount','失败主单金额','amount']
+ ];
+ function summaryHeading(column,order){
+  const [key,label,type]=column,active=order?.key===key;
+  const nextAscending=active?!order.ascending:type==='text';
+  const title=(type==='amount'?'同币种内按':'按')+label+(nextAscending?'升序':'降序')+'排列';
+  return '<th scope="col"'+(active?' aria-sort="'+(order.ascending?'ascending':'descending')+'"':'')+'><button type="button" class="pa-sort" data-pa-sort="'+key+'" title="'+title+'">'+label+' <span aria-hidden="true">'+(active?(order.ascending?'↑':'↓'):'↕')+'</span></button></th>';
+ }
+ function table(headers,rows,description,order){
+  const headings=headers.map(h=>Array.isArray(h)?summaryHeading(h,order):'<th scope="col">'+escape(h)+'</th>').join('');
+  return '<div class="pa-table" tabindex="0" role="region" aria-label="'+escape(description)+'"><table><thead><tr>'+headings+'</tr></thead><tbody>'+
    rows.map(row=>'<tr>'+row.map(cell=>'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
  }
+ function summarySortValue(row,key,type){
+  const value=row[key];
+  if(value==null||value==='')return null;
+  if(type==='text')return String(value);
+  if(type==='amount'){
+   if(row[key+'Missing']>0)return null;
+   const parts=/^([+-]?\d+)(?:\.(\d+))?$/.exec(String(value));
+   if(!parts)return null;
+   const fraction=parts[2]||'';
+   return {units:BigInt(parts[1]+fraction),scale:10n**BigInt(fraction.length)};
+  }
+  const number=Number(value);
+  return Number.isFinite(number)?number:null;
+ }
+ function sortedSummaryRows(rows,order){
+  const indexed=rows.map((row,index)=>({row,index}));
+  if(!order)return indexed;
+  const {key,type,ascending}=order;
+  for(const item of indexed)item.value=summarySortValue(item.row,key,type);
+  return indexed.sort((a,b)=>{
+   if(type==='amount'&&a.row.currency!==b.row.currency)return sort(a.row.currency,b.row.currency);
+   const left=a.value,right=b.value;
+   if(left==null||right==null)return Number(left==null)-Number(right==null);
+   let cmp;
+   if(type==='text')cmp=sort(left,right);
+   else{
+    const x=type==='amount'?left.units*right.scale:left,y=type==='amount'?right.units*left.scale:right;
+    cmp=x<y?-1:x>y?1:0;
+   }
+   return ascending?cmp:-cmp;
+  });
+ }
  const act=(name,label,index,disabled=false)=>'<button type="button" class="btn" data-pa-action="'+name+'"'+(index==null?'':' data-index="'+index+'"')+(disabled?' disabled':'')+'>'+escape(label)+'</button>';
+ function recordLink(action,index,label,description){
+  return '<button type="button" class="pa-record-link" data-pa-action="'+action+'" data-index="'+index+'" aria-label="'+escape(description)+'" title="'+escape(description)+'">'+escape(label)+'</button>';
+ }
  const field=(name,label,control)=>'<div class="live-field"><label for="pa-'+name+'">'+escape(label)+'</label>'+control+'</div>';
  const select=(name,label,options,value)=>field(name,label,'<select id="pa-'+name+'" name="'+name+'"><option value="">全部</option>'+options.map(([id,label])=>'<option value="'+escape(id)+'"'+(value===id?' selected':'')+'>'+escape(label)+'</option>').join('')+'</select>');
  const groupName=(provider,kind)=>provider==null?'三方与通道均未提供':kind==='channel'?'源站通道 · '+provider:provider;
@@ -51,10 +99,22 @@
   const observed=evidence.observedAt?'采集时间（当地） '+localTime(evidence.observedAt,zone):'采集时间未提供';
   return state+' <small>'+observed+(evidence.afterAttemptSnapshot===true?' · 晚于代付快照':'')+'</small>';
  }
+ const reasonLabels=new Map([
+  ['INSUFFICIENT_BALANCE','余额不足'],['CHANNEL_UNAVAILABLE','通道不可用'],['CHANNEL_LIMIT','通道限额'],
+  ['TIMEOUT','超时'],['PROVIDER_REJECTED','三方拒绝'],['DUPLICATE_ORDER','重复订单'],
+  ['RISK_REJECTED','风控拒绝'],['INVALID_PAYMENT_DETAILS','收款资料无效'],['PAYMENT_FAILED','支付失败'],
+  ['CALLBACK_FAILED','回调失败'],['CANCELLED','已取消'],['SYSTEM_ERROR','系统错误'],['OTHER','其他']
+ ]);
+ function failureReason(value){
+  if(!value)return '<span class="pa-caption">未采集到原因</span>';
+  return '<span class="pa-failure-reason" title="'+escape(value)+'">'+escape(reasonLabels.get(value)||value)+'</span>';
+ }
  const pageSize=30;
  function create(ctx){
+  let summaryOrder=null;
   let identity='',seq=0,filters={},lastShortcut='',knownProviders=[],knownCurrencies=[],unknownAvailable=false,result=null,applied=null,detail=null,level='summary',error='',busy=false;
   function clear(){
+   summaryOrder=null;
    seq++;identity='';filters={};lastShortcut='';knownProviders=[];knownCurrencies=[];unknownAvailable=false;result=null;applied=null;detail=null;level='summary';error='';busy=false;
   }
   function referenceDay(){
@@ -141,20 +201,43 @@
     else if(c.revisingDays>0)empty='上次核验结果中暂无匹配的代付尝试';
     body='<div class="pa-empty" role="status">'+empty+'</div>';
    }else{
-    const headers=['三方 / 源站通道','币种','提交','成功','失败','待回调','其他','涉及主单','失败主单','自身失败率','占全部失败','成功尝试金额','失败尝试金额','去重主单金额','失败主单金额'];
+    const headers=[...summaryColumns];
     if(ctx.can('detail'))headers.push('明细');
-    body=table(headers,rows.map((r,index)=>{
-     const cells=[escape(groupName(r.provider,r.providerKind)),text(r.currency),...['submitted','success','failed','pending','other','orders','failedOrders'].map(k=>integer(r[k])),percentage(r.failureRate),
+    body=table(headers,sortedSummaryRows(rows,summaryOrder).map(({row:r,index})=>{
+     const cells=[escape(groupName(r.provider,r.providerKind)),text(r.currency),integer(r.submitted),integer(r.success),
+      ctx.can('detail')&&r.failed>0?recordLink('failures',index,integer(r.failed),'查看失败记录：'+groupName(r.provider,r.providerKind)+' · '+r.currency+' · '+integer(r.failed)+' 次'):integer(r.failed),
+      ...['pending','other','orders','failedOrders'].map(k=>integer(r[k])),percentage(r.failureRate),
       percentage(r.failureShare)+'<small>'+integer(r.failed)+' / '+integer(r.allFailures)+'</small>',
       amount(r.successAmount,r.successAmountMissing),amount(r.failedAmount,r.failedAmountMissing),amount(r.orderAmount,r.orderAmountMissing),amount(r.failedOrderAmount,r.failedOrderAmountMissing)];
      if(ctx.can('detail'))cells.push(act('orders','查看订单',index));return cells;
-    }),'按三方与币种统计');
+    }),'按三方与币种统计',summaryOrder);
    }
    return '<section class="pa-panel"><header><h2>三方统计</h2>'+coverage()+detailButton+'</header>'+body+
     '<details><summary>统计口径</summary><p>按平台当地申请日统计。自身失败率 = 失败 ÷（成功 + 失败）。占全部失败比例的分母是所选日期、国家、平台及币种下全部三方的失败笔数。选择全部币种时合计失败笔数，筛选三方时分母保持一致。</p><p>源站仅提供通道名称时，该名称单列为“源站通道”。按名称查询可同时查看同名三方和通道。</p><p>每次代付分别计入尝试金额。每个三方、币种内，一笔主订单金额只计一次。同一主单可涉及多个三方。金额按币种分开展示。缺金额的合计标注缺失笔数。</p></details></section>';
   }
   const pager=(offset,more)=>'<div class="pa-pager">'+act('prev','上一页',null,offset===0||busy)+'<span>第 '+(Math.floor(offset/pageSize)+1)+' 页</span>'+act('next','下一页',null,!more||busy)+'</div>';
+  function failureView(){
+   const data=detail.failures,scope=detail.filters;
+   const title=escape(groupName(scope.provider,scope.providerKind))+' · '+escape(scope.currency);
+   const header='<header>'+act('back','返回三方统计')+'<h2>失败记录</h2><span>'+title+'</span></header>';
+   if(!data)return '<section class="pa-panel">'+header+(busy?'<div class="pa-empty" role="status">正在读取失败记录…</div>':'')+'</section>';
+   const counts='<div class="pa-failure-counts">汇总提交 '+integer(detail.submitted)+' 次 · 失败 '+integer(data.total)+' 次 · 涉及 '+integer(data.failedOrders)+' 张主单 · '+
+    (data.withReason||!data.total?'已记录原因 '+integer(data.withReason)+' 次':'这批记录暂无可核实的逐次失败原因')+'</div>';
+   const rows=data.rows;
+   const columns=[
+    ['平台',r=>text(r.platform)],['主订单号',(r,index)=>recordLink('attempts',index,r.orderId,'查看主单 '+r.orderId+' 的全部代付尝试')],
+    ['失败原因',r=>r.failureReason||data.withReason?failureReason(r.failureReason):'—'],['该单失败次数',r=>integer(r.orderFailedAttempts)],
+    ['源状态',r=>text(r.sourceStatus),'sourceStatus'],['状态时间（当地）',r=>localTime(r.statusAt,r.timezone),'statusAt'],
+    ['提交时间（当地）',r=>localTime(r.submittedAt,r.timezone),'submittedAt'],['子订单号',r=>text(r.subOrderNo),'subOrderNo'],
+    ['三方订单号',r=>text(r.thirdPartyOrderNo),'thirdPartyOrderNo'],['渠道',r=>text(r.channel),'channel'],
+    ['单次金额',r=>amount(r.amount)],['操作人',r=>text(r.operator),'operator']
+   ].filter(([,,key])=>!key||rows.some(r=>r[key]!=null&&r[key]!==''));
+   const list=rows.length?table(columns.map(([label])=>label),rows.map((r,index)=>columns.map(([,render])=>render(r,index))),'逐次失败记录')
+    :'<div class="pa-empty">当前可见数据中没有对应的失败记录</div>';
+   return '<section class="pa-panel pa-failures">'+header+counts+list+pager(data.offset,data.hasMore)+'</section>';
+  }
   function detailView(){
+   if(level==='failures')return failureView();
    const isOrders=level==='orders',data=isOrders?detail.orders:detail.attempts,title=isOrders?'主订单':'逐次代付记录';
    const subtitle=isOrders?[detail.filters.provider!=null||detail.filters.unknownProvider?groupName(detail.filters.provider,detail.filters.providerKind):'',detail.filters.currency].filter(Boolean).join(' · '):detail.order.orderId;
    let body='';
@@ -164,7 +247,7 @@
      const statusHeader=data.rows.some(r=>r.source==='NEWAR')?'原提现主单状态':'主单状态';
      body=table(['主订单号','平台','申请时间（当地）','币种','主单金额',statusHeader,'代付次数','失败次数','预期次数','明细'],data.rows.map((r,i)=>[text(r.orderId),text(r.platform),localTime(r.appliedAt,r.timezone),text(r.currency),amount(r.amount),r.source==='NEWAR'?parentState(r.parentStateEvidence,r.timezone):text(r.status),integer(r.attemptCount),integer(r.failedAttempts),integer(r.expectedAttempts),act('attempts','查看全部尝试',i)]),title);
     }
-    else body=table(['尝试标识','三方','渠道','子订单号','三方订单号','状态','源状态','操作人','提交时间（当地）','状态时间（当地）','币种','尝试金额','失败原因'],data.rows.map(r=>[text(r.attemptId),text(r.provider),text(r.channel),text(r.subOrderNo),text(r.thirdPartyOrderNo),text(statusLabels[r.status]||r.status),text(r.sourceStatus),text(r.operator),localTime(r.submittedAt,detail.order.timezone),localTime(r.statusAt,detail.order.timezone),text(r.currency),amount(r.amount),text(r.failureReason)]),title);
+    else body=table(['尝试标识','三方','渠道','子订单号','三方订单号','状态','源状态','操作人','提交时间（当地）','状态时间（当地）','币种','尝试金额','失败原因'],data.rows.map(r=>[text(r.attemptId),text(r.provider),text(r.channel),text(r.subOrderNo),text(r.thirdPartyOrderNo),text(statusLabels[r.status]||r.status),text(r.sourceStatus),text(r.operator),localTime(r.submittedAt,detail.order.timezone),localTime(r.statusAt,detail.order.timezone),text(r.currency),amount(r.amount),r.status==='failed'?failureReason(r.failureReason):text(r.failureReason)]),title);
     body+=pager(data.offset,data.hasMore);
    }else if(busy)body='<div class="pa-empty" role="status">读取中…</div>';
    let parent='';
@@ -172,7 +255,7 @@
     const evidence=Object.hasOwn(data,'parentStateEvidence')?data.parentStateEvidence:detail.order.parentStateEvidence;
     parent='<span class="pa-caption">原提现主单状态 '+parentState(evidence,detail.order.timezone)+'</span>';
    }
-   return '<section class="pa-panel"><header>'+act('back',isOrders?'返回三方统计':'返回主订单')+'<h2>'+title+'</h2><span class="pa-caption">'+escape(subtitle)+'</span>'+parent+'</header>'+body+'</section>';
+   return '<section class="pa-panel"><header>'+act('back',isOrders?'返回三方统计':detail.parentLevel==='failures'?'返回失败记录':'返回主订单')+'<h2>'+title+'</h2><span class="pa-caption">'+escape(subtitle)+'</span>'+parent+'</header>'+body+'</section>';
   }
   function results(){
    if(ctx.catalogError())return '<div class="pa-panel pa-empty" role="alert">平台目录读取失败 '+act('catalog','重试')+'</div>';
@@ -211,6 +294,7 @@
    sync();
    if(!ctx.active()||!allowed(kind))return;
    const token=++seq,stamp=identity;
+   if(kind!=='summary')detail.requestedOffset=offset;
    busy=true;error='';ctx.paint();
    try{
     const r=await ctx.request({action:'payoutAttempts',operation:kind,...params,...(kind==='summary'?{}:{limit:pageSize,offset})});
@@ -221,8 +305,10 @@
      result=r;applied={...params};unknownAvailable=r.unknownProviderAvailable===true;knownProviders=r.providers.filter(v=>typeof v==='string');
      knownCurrencies=[...new Set([...(r.currencies||[]),...r.rows.map(row=>row.currency)].filter(v=>typeof v==='string'))];
     }else{
-     if(kind==='attempts'&&offset===0&&detail.order.attemptCount>0&&!r.rows.length)throw Error('该主订单的已读版本已变更，请返回并重新查询');
+     if(kind==='attempts'&&offset===0&&(detail.order.attemptCount>0||detail.parentLevel==='failures')&&!r.rows.length)throw Error('该主订单的已读版本已变更，请返回并重新查询');
+     if(kind==='failures'&&!['total','failedOrders','withReason'].every(key=>Number.isSafeInteger(r[key])&&r[key]>=0))throw Error('失败记录统计不完整，请重试');
      detail[kind]={rows:r.rows,hasMore:r.hasMore,offset};
+     if(kind==='failures')Object.assign(detail.failures,{total:r.total,failedOrders:r.failedOrders,withReason:r.withReason});
      if(kind==='attempts'){
       detail.attempts.source=r.source;
       if(Object.hasOwn(r,'parentStateEvidence'))detail.attempts.parentStateEvidence=r.parentStateEvidence;
@@ -241,10 +327,10 @@
    level='summary';result=null;applied=null;detail=null;
    return read('summary',params);
   }
-  function openOrders(index){
-   if(!result||!applied||!allowed('orders'))return;
+  function openGroup(kind,index){
+   if(level!=='summary'||!result||!applied||!allowed(kind))return;
    const r=index==null?null:result.rows[index];
-   if(index!=null&&!r)return;
+   if(index!=null&&!r||kind==='failures'&&!(r?.failed>0))return;
    const params={...applied};
    if(r){
     delete params.provider;delete params.unknownProvider;
@@ -252,11 +338,12 @@
     if(r.provider==null)params.unknownProvider=true;else params.provider=r.provider;
     params.currency=r.currency;
    }
-   level='orders';detail={filters:params,orders:null,order:null,attempts:null};
-   return read('orders',params);
+   level=kind;detail={filters:params,submitted:r?.submitted,parentLevel:kind};
+   return read(kind,params);
   }
   function openAttempts(index){
-   const row=detail?.orders?.rows[index];if(!row||!allowed('attempts'))return;
+   if(level!=='orders'&&level!=='failures')return;
+   const row=detail?.[level]?.rows[index];if(!row||!allowed('attempts'))return;
    level='attempts';detail.order=row;detail.attempts=null;
    // A parent may fail with one provider and succeed with a different one.
    const {provider,providerKind,unknownProvider,...cohort}=detail.filters;
@@ -269,14 +356,16 @@
    if(name==='refresh'&&applied&&!busy&&allowed('summary'))return query();
    if(name==='period'){choosePeriod(index);ctx.paint();return;}
    if(name==='catalog')return ctx.retryCatalog();
-   if(name==='all-orders'||name==='orders')return openOrders(name==='all-orders'?null:index);
+   if(name==='failures')return openGroup('failures',index);
+   if(name==='all-orders'||name==='orders')return openGroup('orders',name==='all-orders'?null:index);
    if(name==='attempts')return openAttempts(index);
-   if(name==='back'){seq++;busy=false;error='';if(level==='attempts')level='orders';else{level='summary';detail=null;}ctx.paint();return;}
+   if(name==='back'){seq++;busy=false;error='';if(level==='attempts')level=detail.parentLevel;else{level='summary';detail=null;}ctx.paint();return;}
    if(name==='retry'&&level==='summary')return query();
-   if(!detail||!allowed(level))return;
+   if(!detail||busy||!allowed(level))return;
    const data=detail[level],offset=data?.offset||0;
    if(name==='prev'&&offset>0||name==='next'&&data?.hasMore||name==='retry'){
-    return read(level,level==='orders'?detail.filters:detail.attemptParams,Math.max(0,offset+(name==='prev'?-pageSize:name==='next'?pageSize:0)));
+    const target=name==='retry'?detail.requestedOffset:Math.max(0,offset+(name==='prev'?-pageSize:pageSize));
+    return read(level,level==='attempts'?detail.attemptParams:detail.filters,target);
    }
   }
   function mount(host){
@@ -313,6 +402,20 @@
    if(field&&Object.hasOwn(filters,field)){const next=form.elements?.namedItem(field);next?.focus({preventScroll:true});if(selection)next?.setSelectionRange(...selection);}
    const panel=host.querySelector('.payout-attempts');
    if(panel)panel.onclick=event=>{
+    const heading=event.target.closest('[data-pa-sort]');
+    if(heading){
+     const column=summaryColumns.find(([key])=>key===heading.dataset.paSort);
+     if(!column||!result||level!=='summary'||identity!==ctx.authority()||!allowed('summary')||!ctx.active())return;
+     const [key,,type]=column;
+     summaryOrder={key,type,ascending:summaryOrder?.key===key?!summaryOrder.ascending:type==='text'};
+     const region=host.querySelector('.pa-results'),scrollLeft=heading.closest('.pa-table').scrollLeft;
+     const detailsOpen=region.querySelector('details')?.open;
+     region.innerHTML=results();
+     region.querySelector('.pa-table').scrollLeft=scrollLeft;
+     if(detailsOpen)region.querySelector('details').open=true;
+     region.querySelector('[data-pa-sort="'+key+'"]').focus({preventScroll:true});
+     return;
+    }
     const button=event.target.closest('[data-pa-action]');
     if(button&&!button.disabled)command(button.dataset.paAction,button.dataset.period??(button.dataset.index==null?null:Number(button.dataset.index)));
    };
