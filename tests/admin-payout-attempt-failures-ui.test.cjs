@@ -284,7 +284,7 @@ test('failure count opens individual failures and reasons under the exact group;
  assert.equal((summary.match(/data-pa-action="failures"/g)||[]).length,1);
  assert.equal(ui.command('failures',1),undefined);assert.equal(reads.length,1);
  await ui.command('failures',0);
- const first=ui.html();assert.match(first,/失败 790 次 · 涉及 775 张主单 · 已记录原因 518 次/);
+ const first=ui.html();assert.match(first,/失败 790 次 · 涉及 775 张主单 · 已记录逐次失败原因 518 次/);
  assert.match(first,/拒绝 &lt;code&gt;/);assert.match(first,/未采集到原因/);assert.match(first,/first-page/);
  assert.deepEqual([reads[1].operation,reads[1].country,reads[1].provider,reads[1].providerKind,reads[1].currency],['failures','IN','Arb-UPI','channel','INR']);
  failNext=true;await ui.command('next');assert.match(ui.html(),/暂时不可用/);
@@ -303,4 +303,57 @@ test('late failure detail cannot populate another group after a change of scope'
  ui.change('provider','Changed');
  resolve({rows:[{orderId:'previous-private-order'}],hasMore:false,total:1,failedOrders:1,withReason:0});
  await loading;assert.doesNotMatch(ui.html(),/previous-private-order|正在读取失败记录/);
+});
+
+test('verified provider detail stays on its failed attempt and the parent note stays in that order’s history',async()=>{
+ const reads=[];
+ const detailMessage='artificial cancel',note='没有可用出款通道';
+ const target={...order,orderId:'TARGET',source:'NEWAR',platform:'MAANWIN',provider:'ArbPay',
+  attemptId:'target-attempt',subOrderNo:'target-sub',status:'failed',sourceStatus:'失败',orderFailedAttempts:2,
+  providerDetailMessage:detailMessage,bankAccount:'PRIVATE_BANK',memberName:'PRIVATE_MEMBER'};
+ const sibling={...target,attemptId:'sibling-attempt',subOrderNo:'sibling-sub',providerDetailMessage:null,failureReason:null};
+ const other={...sibling,orderId:'OTHER',attemptId:'other-attempt',subOrderNo:'other-sub',failureReason:null,orderFailedAttempts:1};
+ const group={...row,submitted:4,success:1,failed:3,orders:2,failedOrders:2,allFailures:6,failureShare:.5,failureRate:.75};
+ const {ui}=fixture({request:async q=>{
+  reads.push(q);
+  if(q.operation==='summary')return {...sample,rows:[group]};
+  if(q.operation==='failures')return {total:3,failedOrders:2,withReason:0,rows:[target,sibling,other],hasMore:false};
+  if(q.operation==='attempts'&&q.orderId==='TARGET')return {source:'NEWAR',parentBackendNote:note,
+   rows:[target,sibling,{attemptId:'paid-attempt',provider:'OtherPay',status:'success'}],hasMore:false};
+  return {source:'NEWAR',rows:[other],hasMore:false};
+ }});
+ const evidence=/人工取消|artificial cancel|第三方详情消息|主单后台备注|没有可用出款通道/;
+ const rowFor=(html,key)=>Array.from(html.matchAll(/<tr>([\s\S]*?)<\/tr>/g),m=>m[1]).find(r=>r.includes(key));
+ ui.change('country','IN');ui.change('provider','ArbPay');await ui.query();
+ const summary=ui.html();assert.match(summary,/3 \/ 6/);assert.match(summary,/50.00%/);assert.doesNotMatch(summary,evidence);
+ await ui.command('failures',0);
+ const failed=ui.html();
+ assert.match(failed,/汇总提交 4 次 · 失败 3 次 · 涉及 2 张主单 · 已记录逐次失败原因 0 次/);
+ assert.match(rowFor(failed,'target-sub'),/第三方详情消息：人工取消（artificial cancel）/);
+ assert.doesNotMatch(rowFor(failed,'target-sub'),/未采集到原因/);
+ assert.doesNotMatch(rowFor(failed,'sibling-sub'),evidence);
+ assert.doesNotMatch(rowFor(failed,'other-sub'),evidence);assert.doesNotMatch(failed,/主单后台备注|PRIVATE_/);
+ await ui.command('attempts',0);
+ const history=ui.html(),header=history.match(/<header>([\s\S]*?)<\/header>/)[1];
+ assert.match(header,/主单后台备注（节选）：没有可用出款通道/);
+ assert.equal(history.split(note).length-1,1);
+ assert.match(rowFor(history,'target-attempt'),/第三方详情消息：人工取消（artificial cancel）/);
+ assert.doesNotMatch(rowFor(history,'sibling-attempt'),evidence);assert.doesNotMatch(rowFor(history,'paid-attempt'),evidence);
+ assert.doesNotMatch(history,/PRIVATE_|回调失败/);
+ ui.command('back');assert.equal(ui.html(),failed);
+ await ui.command('attempts',2);assert.doesNotMatch(ui.html(),evidence);
+ ui.command('back');ui.command('back');assert.equal(ui.html(),summary);
+ assert.equal(reads.length,4);
+ assert.deepEqual([reads[1].provider,reads[1].country,reads[1].currency],['ArbPay','IN','INR']);
+ assert.deepEqual(reads.slice(2).map(q=>[q.orderId,q.provider]),[['TARGET',undefined],['OTHER',undefined]]);
+});
+
+test('stored failure reason and escaped provider message share a cell; an empty excerpt adds no label',async()=>{
+ const attempt={...order,attemptId:'failed-1',status:'failed',failureReason:'TIMEOUT',providerDetailMessage:'detail <retry>'};
+ const {ui}=fixture({request:async q=>q.operation==='summary'?sample
+  :q.operation==='failures'?{rows:[attempt],total:1,failedOrders:1,withReason:1,hasMore:false}
+  :{rows:[attempt],source:'NEWAR',parentBackendNote:'  ',hasMore:false}});
+ const sameCell=/<td><span[^>]+>超时<\/span><br><span[^>]+>第三方详情消息：detail &lt;retry&gt;<\/span><\/td>/;
+ await ui.query();await ui.command('failures',0);assert.match(ui.html(),sameCell);
+ await ui.command('attempts',0);assert.match(ui.html(),sameCell);assert.doesNotMatch(ui.html(),/主单后台备注|<retry>/);
 });

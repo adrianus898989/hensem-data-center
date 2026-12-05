@@ -109,6 +109,17 @@
   if(!value)return '<span class="pa-caption">未采集到原因</span>';
   return '<span class="pa-failure-reason" title="'+escape(value)+'">'+escape(reasonLabels.get(value)||value)+'</span>';
  }
+ function attemptReason(row,showMissing){
+  const message=typeof row.providerDetailMessage==='string'?row.providerDetailMessage.trim():'';
+  if(!row.failureReason&&!message)return showMissing?failureReason(null):'—';
+  const parts=[];
+  if(row.failureReason)parts.push(failureReason(row.failureReason));
+  if(message){
+   const label=message==='artificial cancel'?'人工取消（artificial cancel）':message;
+   parts.push('<span class="pa-failure-reason">第三方详情消息：'+escape(label)+'</span>');
+  }
+  return parts.join('<br>');
+ }
  const pageSize=30;
  function create(ctx){
   let summaryOrder=null;
@@ -222,11 +233,11 @@
    const header='<header>'+act('back','返回三方统计')+'<h2>失败记录</h2><span>'+title+'</span></header>';
    if(!data)return '<section class="pa-panel">'+header+(busy?'<div class="pa-empty" role="status">正在读取失败记录…</div>':'')+'</section>';
    const counts='<div class="pa-failure-counts">汇总提交 '+integer(detail.submitted)+' 次 · 失败 '+integer(data.total)+' 次 · 涉及 '+integer(data.failedOrders)+' 张主单 · '+
-    (data.withReason||!data.total?'已记录原因 '+integer(data.withReason)+' 次':'这批记录暂无可核实的逐次失败原因')+'</div>';
+    '已记录逐次失败原因 '+integer(data.withReason)+' 次</div>';
    const rows=data.rows;
    const columns=[
     ['平台',r=>text(r.platform)],['主订单号',(r,index)=>recordLink('attempts',index,r.orderId,'查看主单 '+r.orderId+' 的全部代付尝试')],
-    ['失败原因',r=>r.failureReason||data.withReason?failureReason(r.failureReason):'—'],['该单失败次数',r=>integer(r.orderFailedAttempts)],
+    ['失败原因',r=>attemptReason(r,data.withReason>0)],['该单失败次数',r=>integer(r.orderFailedAttempts)],
     ['源状态',r=>text(r.sourceStatus),'sourceStatus'],['状态时间（当地）',r=>localTime(r.statusAt,r.timezone),'statusAt'],
     ['提交时间（当地）',r=>localTime(r.submittedAt,r.timezone),'submittedAt'],['子订单号',r=>text(r.subOrderNo),'subOrderNo'],
     ['三方订单号',r=>text(r.thirdPartyOrderNo),'thirdPartyOrderNo'],['渠道',r=>text(r.channel),'channel'],
@@ -247,13 +258,16 @@
      const statusHeader=data.rows.some(r=>r.source==='NEWAR')?'原提现主单状态':'主单状态';
      body=table(['主订单号','平台','申请时间（当地）','币种','主单金额',statusHeader,'代付次数','失败次数','预期次数','明细'],data.rows.map((r,i)=>[text(r.orderId),text(r.platform),localTime(r.appliedAt,r.timezone),text(r.currency),amount(r.amount),r.source==='NEWAR'?parentState(r.parentStateEvidence,r.timezone):text(r.status),integer(r.attemptCount),integer(r.failedAttempts),integer(r.expectedAttempts),act('attempts','查看全部尝试',i)]),title);
     }
-    else body=table(['尝试标识','三方','渠道','子订单号','三方订单号','状态','源状态','操作人','提交时间（当地）','状态时间（当地）','币种','尝试金额','失败原因'],data.rows.map(r=>[text(r.attemptId),text(r.provider),text(r.channel),text(r.subOrderNo),text(r.thirdPartyOrderNo),text(statusLabels[r.status]||r.status),text(r.sourceStatus),text(r.operator),localTime(r.submittedAt,detail.order.timezone),localTime(r.statusAt,detail.order.timezone),text(r.currency),amount(r.amount),r.status==='failed'?failureReason(r.failureReason):text(r.failureReason)]),title);
+    else body=table(['尝试标识','三方','渠道','子订单号','三方订单号','状态','源状态','操作人','提交时间（当地）','状态时间（当地）','币种','尝试金额','失败原因'],data.rows.map(r=>[text(r.attemptId),text(r.provider),text(r.channel),text(r.subOrderNo),text(r.thirdPartyOrderNo),text(statusLabels[r.status]||r.status),text(r.sourceStatus),text(r.operator),localTime(r.submittedAt,detail.order.timezone),localTime(r.statusAt,detail.order.timezone),text(r.currency),amount(r.amount),r.status==='failed'?attemptReason(r,true):text(r.failureReason)]),title);
     body+=pager(data.offset,data.hasMore);
    }else if(busy)body='<div class="pa-empty" role="status">读取中…</div>';
    let parent='';
    if(!isOrders&&data&&(data.source??detail.order.source)==='NEWAR'){
     const evidence=Object.hasOwn(data,'parentStateEvidence')?data.parentStateEvidence:detail.order.parentStateEvidence;
     parent='<span class="pa-caption">原提现主单状态 '+parentState(evidence,detail.order.timezone)+'</span>';
+   }
+   if(!isOrders&&data?.parentBackendNote){
+    parent+='<span class="pa-caption">主单后台备注（节选）：'+escape(data.parentBackendNote)+'</span>';
    }
    return '<section class="pa-panel"><header>'+act('back',isOrders?'返回三方统计':detail.parentLevel==='failures'?'返回失败记录':'返回主订单')+'<h2>'+title+'</h2><span class="pa-caption">'+escape(subtitle)+'</span>'+parent+'</header>'+body+'</section>';
   }
@@ -311,6 +325,7 @@
      if(kind==='failures')Object.assign(detail.failures,{total:r.total,failedOrders:r.failedOrders,withReason:r.withReason});
      if(kind==='attempts'){
       detail.attempts.source=r.source;
+      if(typeof r.parentBackendNote==='string')detail.attempts.parentBackendNote=r.parentBackendNote.trim();
       if(Object.hasOwn(r,'parentStateEvidence'))detail.attempts.parentStateEvidence=r.parentStateEvidence;
      }
     }
