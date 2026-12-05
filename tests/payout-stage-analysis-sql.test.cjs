@@ -332,3 +332,105 @@ test('a month of local master stages reconciles across multiple sites without qu
     assert.deepEqual(result.providers,[]);
   } finally {await db.exec('rollback');}
 });
+
+const sixSite={id:uuid(66),source:'newar',sourceName:'6ECLUB',name:'6ECLUB',scopeGroup:'IN',
+  timezone:'Asia/Kolkata',currency:'INR'};
+const submittedReference=(extra={},from='auto_withdraw')=>report({operation:'submissionReference',platformId:sixSite.id,
+  dateFrom:'2025-01-02',dateTo:'2025-01-02',...extra},from);
+async function asSixWork(run) {
+  await db.exec(`begin; reset role;
+    create table public.newar_detail_platforms(platform text primary key,country_code text,timezone text,enabled boolean,launch_at timestamptz);
+    create table private.newar_withdraw_facts(record_id bigint generated always as identity primary key,platform text not null,created_at timestamptz not null,
+      submitted_at timestamptz,captured_at timestamptz,handled_at timestamptz,status_group text);
+    create index newar_withdraw_facts_platform_created_idx on private.newar_withdraw_facts(platform,created_at);
+    insert into public.newar_detail_platforms values('6ECLUB','IN','Asia/Kolkata',true,'2024-12-30T00:00:00+05:30');
+    insert into private.newar_withdraw_facts(platform,created_at,submitted_at,captured_at,handled_at,status_group) values
+    ('6ECLUB','2025-01-01T00:00:00+05:30','2025-01-01T00:00:04+05:30','2025-01-01T23:00:00+05:30',null,'pending'),
+    ('6ECLUB','2025-01-01T23:59:59.750+05:30','2025-01-02T00:00:00.250+05:30','2025-01-02T01:00:00+05:30',null,'success'),
+    ('6ECLUB','2025-01-02T00:00:00.000+05:30','2025-01-02T00:00:00.000+05:30','2025-01-02T00:02:00+05:30',null,'pending'),
+    ('6ECLUB','2025-01-02T00:05:00.123+05:30','2025-01-02T00:05:00.373+05:30','2025-01-02T00:06:00+05:30',null,'failed'),
+    ('6ECLUB','2025-01-02T00:06:00+05:30',null,'2025-01-02T00:07:00+05:30','2025-01-02T00:06:20+05:30','success'),
+    ('6ECLUB','2025-01-02T01:00:00+05:30','2025-01-02T00:59:59+05:30','2025-01-02T02:00:00+05:30',null,'unknown'),
+    ('6ECLUB','2025-01-02T01:00:00+05:30','2025-01-02T01:03:00+05:30','2025-01-02T01:02:00+05:30',null,'success'),
+    ('6ECLUB','2025-01-02T01:00:00+05:30','2025-01-02T01:01:00+05:30','infinity',null,'pending'),
+    ('6ECLUB','2025-01-02T01:00:00+05:30','2025-01-02T01:01:00+05:30',statement_timestamp()+interval '1 day',null,'pending'),
+    ('6ECLUB','2025-01-02T01:00:00+05:30','2025-01-02T01:01:00+05:30',null,null,'pending'),
+    ('6ECLUB','2025-01-03T00:00:00+05:30','2025-01-03T00:00:00+05:30','2025-01-03T01:00:00+05:30',null,'pending'),
+    ('OTHER','2025-01-02T01:00:00+05:30','2025-01-02T01:01:00+05:30','2025-01-02T02:00:00+05:30',null,'pending'),
+    ('6ECLUB','2024-12-28T00:00:00+05:30','2024-12-28T00:00:10+05:30','2025-01-02T02:00:00+05:30',null,'success');
+    set role authenticated;`);
+  try{
+    await access();
+    await setting('catalog',{platforms:[...sites,sixSite]});
+    await setting('auto_catalog',{platforms:[sixSite]});
+    await run();
+  } finally{await db.exec('rollback');}
+}
+
+test('6ECLUB creation cohort uses observed application-to-submission milliseconds only and compares equal local periods',async()=>{
+  await asSixWork(async()=>{
+    const v=await submittedReference();
+    assert.deepEqual(v,{platformId:sixSite.id,platform:'6ECLUB',country:'IN',timezone:'Asia/Kolkata',basis:'source_application_to_submission',
+      current:{dateFrom:'2025-01-02',dateTo:'2025-01-02',total:8,count:2,missing:6,avgSeconds:0.125},
+      previous:{dateFrom:'2025-01-01',dateTo:'2025-01-01',total:2,count:2,missing:0,avgSeconds:2.25}});
+    const multiple=await submittedReference({dateFrom:'2025-01-02',dateTo:'2025-01-03',country:'IN'});
+    assert.deepEqual(multiple.previous,{dateFrom:'2024-12-31',dateTo:'2025-01-01',total:2,count:2,missing:0,avgSeconds:2.25});
+    assert.deepEqual(multiple.current,{dateFrom:'2025-01-02',dateTo:'2025-01-03',total:9,count:3,missing:6,avgSeconds:0.083});
+    const empty=await submittedReference({dateFrom:'2024-12-29',dateTo:'2024-12-29'});
+    assert.deepEqual(empty.previous,{dateFrom:'2024-12-28',dateTo:'2024-12-28',total:0,count:0,missing:0,avgSeconds:null});
+    assert.equal(empty.current.avgSeconds,null);
+    const zero=await submittedReference({dateFrom:'2025-01-03',dateTo:'2025-01-03'});
+    assert.equal(zero.current.avgSeconds,0);
+  });
+});
+
+test('6ECLUB helper requires the exact indexed NEWAR platform in both authorized catalogs and both permissions',async()=>{
+  await asSixWork(async()=>{
+    async function denied(request,code) {
+      await db.exec('savepoint denied_reference');
+      try { await assert.rejects(request(),matchCode(code)); }
+      finally { await db.exec('rollback to savepoint denied_reference; release savepoint denied_reference'); }
+    }
+    await denied(()=>submittedReference({},page),'42501');
+    await denied(()=>submittedReference({platformId:uuid(1)}),'42501');
+    for(const bad of [{country:'VN'},{section:'stages'},{currency:'INR'},{amountMin:0},{platformId:null},{dateTo:'2025-02-02'}])
+      await denied(()=>submittedReference(bad),'22023');
+    for(const patch of [{reportOnly:true},{scopeGroup:'VN'},{sourceName:'OTHER'},{source:'ar'},{timezone:'UTC'}]){
+      await setting('catalog',{platforms:[{...sixSite,...patch}]});
+      await denied(()=>submittedReference(),'42501');
+    }
+    await setting('catalog',{platforms:[sixSite]});
+    await setting('auto_catalog',{platforms:[]});
+    await denied(()=>submittedReference(),'42501');
+    await setting('auto_catalog',{platforms:[sixSite]});
+    for(const perm of ['auto_withdraw.view','auto_withdraw.query',page+'.view',page+'.query']){
+      await setting('access',{mode:'assigned',canView:true,permissions:permissions.filter(p=>p!==perm)});
+      await denied(()=>submittedReference(),'42501');
+    }
+    await setting('access',{mode:'assigned',canView:true,permissions:permissions.filter(p=>!p.endsWith('.detail'))});
+    assert.equal((await submittedReference()).current.count,2);
+    await setting('session',false);
+    await denied(()=>submittedReference(),'42501');
+    for(const role of ['anon','authenticated','service_role']){
+      const acl=(await db.query("select has_function_privilege($1,'private.payout_6e_submission_reference(jsonb,jsonb)','execute') as granted",[role])).rows[0];
+      assert.equal(acl.granted,false);
+    }
+  });
+});
+
+test('6ECLUB isolates both periods to one site/time index range; the normal report is independent',async()=>{
+  await asSixWork(async()=>{
+    await db.exec(`reset role;
+      insert into private.newar_withdraw_facts(platform,created_at) select 'OTHER','2025-01-01'::timestamptz+g*interval '1 minute' from generate_series(1,18000) g;
+      analyze private.newar_withdraw_facts;`);
+    const sql=read('supabase/operations/payout-stage-analysis.sql');
+    const start=sql.indexOf('from private.newar_withdraw_facts f');
+    const bounded=sql.slice(start,sql.indexOf('\n  ), stats as (',start)).replaceAll('previous_at',"'2024-12-31 18:30Z'::timestamptz")
+      .replaceAll('launched_at',"'2024-12-29 18:30Z'::timestamptz").replaceAll('end_at',"'2025-01-02 18:30Z'::timestamptz");
+    const plan=(await db.query('explain(analyze,costs off,format json) select f.created_at,f.submitted_at,f.captured_at '+bounded)).rows[0]['QUERY PLAN'];
+    assert.match(JSON.stringify(plan),/newar_withdraw_facts_platform_created_idx/);
+    assert.doesNotMatch(JSON.stringify(plan),/Seq Scan/);
+    await db.exec('drop table private.newar_withdraw_facts;set role authenticated;');
+    assert.ok(Array.isArray((await report()).totals));
+  });
+});

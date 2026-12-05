@@ -246,6 +246,74 @@ end;
 $report$;
 revoke all on function private.payout_stage_report(jsonb,jsonb) from public,anon,authenticated,service_role;
 
+-- On-demand reference for the normal creation-day row in Auto Withdrawal. Use the same
+-- NEWAR withdrawal facts as that row. The two timestamps retain the source milliseconds.
+create or replace function private.payout_6e_submission_reference(req jsonb,catalog jsonb)
+returns jsonb language plpgsql stable security invoker set search_path='' as $reference$
+declare
+  requested_site uuid;
+  site_zone text;
+  launched_at timestamptz;
+  first_day date;
+  last_day date;
+  previous_first date;
+  start_at timestamptz;
+  previous_at timestamptz;
+  end_at timestamptz;
+  result jsonb;
+begin
+  if jsonb_typeof(req) is distinct from 'object' or req->>'operation' is distinct from 'submissionReference'
+     or (req-array['operation','platformId','country','dateFrom','dateTo'])<>'{}'::jsonb
+     or coalesce(req->>'platformId','')!~*'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+     or (req?'country' and req->>'country' is distinct from 'IN')
+     or coalesce(req->>'dateFrom','')!~'^[0-9]{4}-[0-9]{2}-[0-9]{2}$'
+     or coalesce(req->>'dateTo','')!~'^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then
+    raise exception 'invalid_submission_reference' using errcode='22023';
+  end if;
+  requested_site:=(req->>'platformId')::uuid;
+  first_day:=(req->>'dateFrom')::date;
+  last_day:=(req->>'dateTo')::date;
+  if last_day-first_day not between 0 and 30 then
+    raise exception 'invalid_stage_range' using errcode='22023';
+  end if;
+  select cfg.timezone,cfg.launch_at into site_zone,launched_at
+    from public.newar_detail_platforms cfg
+   where cfg.platform='6ECLUB' and cfg.country_code='IN' and cfg.enabled and cfg.timezone='Asia/Kolkata'
+     and exists(select 1 from jsonb_array_elements(catalog->'platforms') p
+                 where p->>'id'=requested_site::text and p->>'source'='newar' and p->>'sourceName'=cfg.platform
+                   and p->>'scopeGroup'=cfg.country_code and p->>'timezone'=cfg.timezone
+                   and coalesce(p->>'reportOnly','false')<>'true');
+  if not found then raise exception 'platform_denied' using errcode='42501'; end if;
+  previous_first:=first_day-(last_day-first_day+1);
+  previous_at:=previous_first::timestamp at time zone site_zone;
+  start_at:=first_day::timestamp at time zone site_zone;
+  end_at:=(last_day+1)::timestamp at time zone site_zone;
+
+  with periods(label,starts,ends) as (
+    values ('current',first_day,last_day),('previous',previous_first,first_day-1)
+  ), observed as (
+    -- One contiguous index range for both periods. All creation-cohort orders contribute
+    -- to total, irrespective of current status or whether a submission has been observed.
+    select case when f.created_at>=start_at then 'current' else 'previous' end label,
+           case when isfinite(f.created_at) and isfinite(f.submitted_at) and isfinite(f.captured_at)
+                  and f.submitted_at>=f.created_at and f.submitted_at<=f.captured_at
+                  and f.captured_at<=statement_timestamp()
+                then extract(epoch from f.submitted_at-f.created_at) end elapsed
+    from private.newar_withdraw_facts f
+    where f.platform='6ECLUB' and f.created_at>=greatest(previous_at,launched_at) and f.created_at<end_at
+  ), stats as (
+    select label,count(*) total,count(elapsed) samples,round(avg(elapsed),3) mean
+    from observed group by label
+  )
+  select jsonb_object_agg(p.label,jsonb_build_object('dateFrom',p.starts,'dateTo',p.ends,'total',coalesce(s.total,0),
+           'count',coalesce(s.samples,0),'missing',coalesce(s.total-s.samples,0),'avgSeconds',s.mean))
+    into result from periods p left join stats s using(label);
+  return result||jsonb_build_object('platformId',requested_site,'platform','6ECLUB','country','IN',
+                                    'timezone',site_zone,'basis','source_application_to_submission');
+end;
+$reference$;
+revoke all on function private.payout_6e_submission_reference(jsonb,jsonb) from public,anon,authenticated,service_role;
+
 create or replace function private.dashboard_payout_stage_analysis_v1(p_page text,p_request jsonb)
 returns jsonb language plpgsql volatile security definer set search_path='' as $entry$
 declare
@@ -257,7 +325,9 @@ declare
 begin
   if p_page is null or p_page not in ('auto_withdraw','payout_stage_analysis')
      or private.application_current_session_allowed('dashboard') is not true
-     or (p_page='auto_withdraw' and (p_request->>'operation' is distinct from 'summary' or coalesce(p_request->>'section','stages')<>'stages')) then
+     or (p_page='auto_withdraw' and (coalesce(p_request->>'operation','') not in ('summary','submissionReference')
+                                       or coalesce(p_request->>'section','stages')<>'stages'))
+     or (p_page<>'auto_withdraw' and p_request->>'operation'='submissionReference') then
     raise exception 'page_action_denied' using errcode='42501';
   end if;
   access:=private.dashboard_role_access();
@@ -287,6 +357,9 @@ begin
     end if;
   else catalog:=public.dashboard_admin_live_query('{"action":"catalog"}'::jsonb); end if;
   if jsonb_typeof(catalog->'platforms') is distinct from 'array' then raise exception 'platform_catalog_unavailable' using errcode='42501'; end if;
+  if p_request->>'operation'='submissionReference' then
+    return private.payout_6e_submission_reference(p_request,catalog);
+  end if;
   return private.payout_stage_report(p_request,catalog);
 end;
 $entry$;

@@ -826,3 +826,29 @@ test('submission member and order details keep filters on timeout and busy, whil
  await assert.rejects(summary.api.adminLiveRequest(session,{...q,operation:'summary'}),e=>e.code==='57014'&&!e.message.includes('明细'));
 });
 test('request validator preserves bounded recovery contract and rejects export bypass fields',()=>{const ts=require('typescript'),source=fs.readFileSync(path.join(__dirname,'../src/lib/depositStatisticsRequest.ts'),'utf8'),mod={exports:{}};vm.runInNewContext(ts.transpile(source,{module:ts.ModuleKind.CommonJS}),{module:mod,exports:mod.exports});const validate=mod.exports.validateDepositStatisticsRequest,q={action:'depositStatistics',section:'recovery',view:'details',dateMode:'all',offset:0,limit:50,export:true};assert.equal(validate(q).export,true);for(const change of [{export:'true'},{view:'summary'},{limit:50000},{offset:50},{country:'BR'},{sourceSheet:'attacker'},{dateMode:'range',startAt:'2026-02-30T00:00:00.000Z',endAt:'2026-03-01T00:00:00.000Z'}])assert.throws(()=>validate({...q,...change}));});
+
+test('6ECLUB reference uses only authorized auto-withdraw query and validates both daily samples',async()=>{
+  const q={action:'payoutStageAnalysis',operation:'submissionReference',platformId:query.platformId,dateFrom:'2026-12-04',dateTo:'2026-12-04'};
+  const period={dateFrom:'2026-12-04',dateTo:'2026-12-04',total:3,count:2,missing:1,avgSeconds:0};
+  const reference={country:'IN',platformId:q.platformId,platform:'6ECLUB',timezone:'Asia/Kolkata',basis:'source_application_to_submission',
+    current:period,previous:{dateFrom:'2026-12-03',dateTo:'2026-12-03',total:7,count:0,missing:7,avgSeconds:null}};
+  let reply={...reference,current:{...period,privateField:'omit'}};
+  const h=load({fetch:async()=>({ok:true,json:async()=>reply})});
+  const call=()=>h.api.adminLiveRequest(session,q,undefined,{assigned:true,page:'auto_withdraw'});
+  assert.deepEqual(JSON.parse(JSON.stringify(await call())),reference);
+  const {action,...payload}=q;assert.deepEqual(JSON.parse(h.calls.at(-1).init.body),{p_page:'auto_withdraw',p_request:payload});
+  for(const extra of [{platformId:undefined},{section:'stages'},{currency:'INR'},{country:'BR'},{dateFrom:'2026-12-03'},{dateFrom:'2026-02-30',dateTo:'2026-02-30'},{limit:10}])
+    assert.throws(()=>h.api.validateAdminLiveRequest({...q,...extra}));
+  await assert.rejects(h.api.adminLiveRequest(session,q,undefined,{assigned:true,page:'payout_stage_analysis'}));
+  for(const wrong of [{platformId:'ffffffff-0000-4000-8000-000000000000'},{platform:'9KCLUB'},{basis:'created_to_completed'},
+    {current:{...period,missing:0}},{current:{...period,avgSeconds:null}},{current:{...period,total:-3}},{previous:{...period}},{previous:{...reference.previous,avgSeconds:0}}]){
+    reply={...reference,...wrong};await assert.rejects(call(),/查询范围/);
+  }
+  const all=['auto_withdraw.view','auto_withdraw.query','payout_stage_analysis.view','payout_stage_analysis.query'];
+  for(const permission of [null,...all]){
+    const client=load({fetch:async()=>({ok:true,json:async()=>reference})});
+    const ch=bridge(client,{roleAccess:()=>({mode:'assigned',canView:true,permissions:all.filter(p=>p!==permission)})});
+    const event=ch.event('stage_submit_ref',q);event.data.page='auto_withdraw';client.send(event);await flush();
+    assert.equal(client.calls.length,permission===null?1:0);ch.cleanup();
+  }
+});

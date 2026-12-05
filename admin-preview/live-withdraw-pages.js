@@ -210,18 +210,21 @@
    const matches=(S.applied?.catalog||scopeCatalog()).filter(p=>rawTarget(p)===country&&[p.name,p.sourceName,p.source_name].some(value=>value!=null&&platformKey(value)===platformKey(name)));
    return matches.length>0&&matches.every(p=>String(p.source||'').toLowerCase().replaceAll('_','')==='newar'&&platformKey(p.sourceName??p.source_name)==='9KCLUB');
   }
-  function durationCell(row,native=row){
+  function missingSubmissionSample(row,native=row){
+   if(!row||processingValueKnown(row.avgSeconds))return false;
+   const source=String(row.source??native?.source??'').toLowerCase().replaceAll('_','');
+   const country=row.country??native?.country,platform=platformKey(row.platform??native?.platform);
+   // Compact previous rows can omit identity and basis, never their own counts.
+   return view()==='auto'&&source==='newar'&&country==='印度'&&platform==='6ECLUB'&&
+    (row.durationBasis??native?.durationBasis)==='source_submitted_to_handled'&&processingValueKnown(row.total)&&Number(row.total)>0&&
+    processingValueKnown(row.durationSampleCount)&&Number(row.durationSampleCount)===0;
+  }
+  function durationCell(row,native=row,referenceIndex){
    if(!row)return '—';
    if(!processingValueKnown(row.avgSeconds)){
-    const source=String(row.source??native?.source??'').toLowerCase().replaceAll('_','');
-    const country=row.country??native?.country,platform=platformKey(row.platform??native?.platform);
-    // A compact previous row can omit identity and basis. Sample count and total
-    // must always come from that period's own response.
-    const basis=row.durationBasis??native?.durationBasis;
-    if(view()==='auto'&&source==='newar'&&country==='印度'&&platform==='6ECLUB'&&
-      basis==='source_submitted_to_handled'&&processingValueKnown(row.total)&&Number(row.total)>0&&
-      processingValueKnown(row.durationSampleCount)&&Number(row.durationSampleCount)===0){
-     return '<span title="平均处理用时需要同一主单的提交时间和处理完成时间。本期有效样本为 0，无法计算平均值及两期差额。">无有效耗时样本</span>';
+    if(missingSubmissionSample(row,native)){
+     const link=referenceIndex!==undefined&&submissionScope(native)?' <button type="button" class="link" onclick="withdrawStageTimes('+referenceIndex+')">申请至提交</button>':'';
+     return '<span title="平均处理用时需要同一主单的提交时间和处理完成时间。本期有效样本为 0，无法计算平均值及两期差额。">无有效耗时样本</span>'+link;
     }
     return confirmed9kDuration(row,native)?'<span title="缺少有效提交或最终状态处理完成时间，暂不能计算；处理中订单不据此计算">—</span>':row.durationBasis==='created_to_submitted'?'<span title="缺少有效创建或提交三方时间，暂不能计算">—</span>':row.source==='NEWAR'?'<span title="缺少有效处理完成时间，暂不能计算">—</span>':'—';
    }
@@ -243,21 +246,38 @@
    const day=resultDaily()?row.dataDate:null;
    return {operation:'summary',platformId:matches[0].id,dateFrom:day||q.startAt.slice(0,10),dateTo:day||q.endAt.slice(0,10)};
   }
+  function submissionScope(row){
+   if(!row||view()!=='auto'||!ctx.canStageAnalysis?.()||!S.applied||S.applied.successWindowExplicit||S.metricView!=='created')return null;
+   if(row.country!=='印度'||platformKey(row.platform)!=='6ECLUB'||String(row.source||'').toLowerCase().replaceAll('_','')!=='newar'||
+      !missingSubmissionSample(row)&&!missingSubmissionSample(row.previous,row))return null;
+   const sites=(S.applied.catalog||[]).filter(site=>displayAllowed(site)&&rawTarget(site)===row.country&&platformKey(site.name)==='6ECLUB');
+   if(sites.length!==1)return null;
+   const site=sites[0];
+   if(!site.id||String(site.source||'').toLowerCase().replaceAll('_','')!=='newar'||platformKey(site.sourceName??site.source_name)!=='6ECLUB')return null;
+   const {startAt,endAt}=S.applied.query;
+   if(!startAt?.endsWith('T00:00:00.000Z')||!endAt?.endsWith('T23:59:59.000Z'))return null;
+   const from=startAt.slice(0,10),to=endAt.slice(0,10),day=resultDaily()?row.dataDate:from;
+   if(!resultDaily()&&from!==to||typeof day!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(day)||day<from||day>to)return null;
+   return {operation:'submissionReference',platformId:site.id,dateFrom:day,dateTo:day};
+  }
   let stageSnapshot=null;
   const stageReads=new Map();
   root.withdrawStageTimes=async function(index){
    if(ctx.page()!=='auto_withdraw'||!resultAllowed())return;
-   const row=S.data?.rows?.[index],scope=stageScope(row),host=document.getElementById('withdraw-content');
+   const row=S.data?.rows?.[index],scope=stageScope(row)||submissionScope(row),host=document.getElementById('withdraw-content');
    if(!scope||!host)return;
+   const openDialog=host.querySelector?.('dialog.withdraw-stage-dialog[open]');
+   if(openDialog){openDialog.focus();return;}
    const snapshot=S.data;
    if(stageSnapshot!==snapshot){stageReads.clear();stageSnapshot=snapshot;}
    const key=JSON.stringify(scope),dialog=document.createElement('dialog');
-   dialog.className='withdraw-stage-dialog';dialog.setAttribute('aria-label','提现分段耗时');
-   dialog.innerHTML='<header><h2>提现分段耗时</h2><button type="button" class="btn small" autofocus>关闭</button></header><p>'+E(row.platform)+' · '+E(scope.dateFrom)+(scope.dateTo!==scope.dateFrom?' 至 '+E(scope.dateTo):'')+'</p><div class="stage-result" role="status">读取中…</div><footer><button type="button" class="btn small">查看金额区间和三方</button></footer>';
+   const reference=scope.operation==='submissionReference',title=reference?'申请至提交':'提现分段耗时';
+   dialog.className='withdraw-stage-dialog';dialog.setAttribute('aria-label',title);
+   dialog.innerHTML='<header><h2>'+title+'</h2><button type="button" class="btn small" autofocus>关闭</button></header><p>'+E(row.platform)+' · '+E(scope.dateFrom)+(scope.dateTo!==scope.dateFrom?' 至 '+E(scope.dateTo):'')+'</p><div class="stage-result" role="status">读取中…</div>'+(reference?'':'<footer><button type="button" class="btn small">查看金额区间和三方</button></footer>');
    host.appendChild(dialog);
    dialog.querySelector('header button').onclick=()=>dialog.close();
    dialog.addEventListener('close',()=>dialog.remove(),{once:true});
-   dialog.querySelector('footer button').onclick=()=>{
+   if(!reference)dialog.querySelector('footer button').onclick=()=>{
     dialog.close();
     if(ctx.canStageAnalysis?.()&&resultAllowed())root.openPayoutStageAnalysis?.({platformId:scope.platformId,from:scope.dateFrom,to:scope.dateTo});
    };
@@ -267,6 +287,14 @@
    const current=()=>dialog.isConnected&&snapshot===S.data&&ctx.page()==='auto_withdraw'&&ctx.canStageAnalysis?.()&&resultAllowed();
    try{
     const report=await read;if(!current())return;
+    if(reference){
+     const rows=[['本期',report.current],['前期',report.previous]].map(([label,period])=>[
+      label+' · '+E(period.dateFrom),period.count?duration(period.avgSeconds):'—',C(period.count)+' / '+C(period.total)
+     ]);
+     dialog.querySelector('.stage-result').innerHTML=table(['当地申请日','平均申请至提交','有效样本 / 主单数'],rows,'withdraw-stage-table')+
+      '<p>从主单申请到提交出款。计算处理完成用时及其同比还需要主单完成时间。</p>';
+     return;
+    }
     const rows=report.platforms.filter(r=>r.platformId===scope.platformId);
     const stages=[['applyToDispatch','申请 → 派单'],['dispatchToSubmit','派单 → 提交'],['submitToComplete','提交 → 完成'],['applyToComplete','申请 → 完成']];
     dialog.querySelector('.stage-result').innerHTML=rows.length?rows.map(r=>
@@ -275,7 +303,7 @@
      }),'withdraw-stage-table')).join('')+'<p>主单按最后一次派单和最后一次提交出款计算。</p>':'所选日期尚无已入库的提现记录。';
    }catch{
     if(stageReads.get(key)===read)stageReads.delete(key);
-    if(current())dialog.querySelector('.stage-result').textContent='暂时无法读取分段耗时，请关闭后重试。';
+    if(current())dialog.querySelector('.stage-result').textContent='暂时无法读取'+title+'，请关闭后重试。';
    }
   };
   function absoluteComparison(current,previous,key,unit=' 笔',format=C,betterUp=true){
@@ -678,7 +706,7 @@
    const headers=[...(daily?['日期']:[]),platformHeading,...(operators?['操作人',sort('处理笔数','processed'),sort('成功','success'),sort('驳回','rejected'),sort('创建订单成功率','successRate'),sort('驳回占比','rejectRate')]:[sort('总提现笔数','total'),sort('成功','success'),sort('驳回','rejected'),sort('创建订单成功率','successRate'),sort('驳回占比','rejectRate'),sort('自动出款','autoCount'),sort('人工处理','manualCount'),sort('自动占比','autoRate'),sort('人工占比','manualRate')]),sort('平均处理用时','avgSeconds'),sort('昨日处理用时','previousAvgSeconds'),sort('用时增减 / %','durationChange'),...(!operators?['原因 / 每日备注','详情']:[])];
    const totalCell=r=>countCell(r,'total')+(r.country&&r.classificationAvailable!==false&&known(r.unclassifiedCount)&&Number(r.unclassifiedCount)>0&&Number(r.unclassifiedCount)<=Number(r.total)?'<small class="cell-sub" title="已计入总笔数，现有记录不足以确认是自动还是人工。自动、人工占比均以总笔数为分母。">未分类 '+C(r.unclassifiedCount)+' 笔</small>':'');
    const cells=(r,i)=>[...(daily?[E(r.dataDate)]:[]),identityCell(r,!singleCountry),...(operators?[E(r.account),countCell(r,'processed'),countCell(r,'success'),countCell(r,'rejected'),rate(r,'success'),rate(r,'rejected')]:[totalCell(r),countCell(r,'success'),countCell(r,'rejected'),rate(r,'success'),rate(r,'rejected'),countCell(r,'autoCount'),countCell(r,'manualCount'),rate(r,'autoCount'),rate(r,'manualCount')]),
-    durationCell(r)+(stageScope(r)?' <button class="link" type="button" onclick="withdrawStageTimes('+i+')" aria-label="查看'+E(r.platform)+'的分段耗时">分段</button>':''),singleDay()||daily?durationCell(r.previous,r):'仅单日对比',(singleDay()||daily)?absoluteComparison(comparisonRow(r),r.previous,'avgSeconds',' 秒',v=>Number(v).toFixed(2),false):'—',
+    durationCell(r,r,i)+(stageScope(r)?' <button class="link" type="button" onclick="withdrawStageTimes('+i+')" aria-label="查看'+E(r.platform)+'的分段耗时">分段</button>':''),singleDay()||daily?durationCell(r.previous,r,missingSubmissionSample(r)?undefined:i):'仅单日对比',(singleDay()||daily)?absoluteComparison(comparisonRow(r),r.previous,'avgSeconds',' 秒',v=>Number(v).toFixed(2),false):'—',
     ...(!operators?[(d.canWriteNotes?'<button class="link" onclick="withdrawNoteOpen('+i+')">'+(noteFor(r,daily?r.dataDate:resultDates().to)? '编辑备注':'+ 添加原因')+'</button>':'')+'<span class="withdraw-note">'+E((d.notes||[]).filter(n=>noteMatches(n,r)&&(!daily||n.date===r.dataDate)).map(n=>n.date+' '+n.reason).join('\n')||'暂无每日备注')+'</span>',
     '<div class="withdraw-row-actions">'+(r.sourceNoteFormat==='lg_business_notes_v1'?'<button class="btn small withdraw-reject-button" data-withdraw-reason="'+i+'-rejection" onclick="withdrawReasons('+i+',\'rejection\')">驳回订单业务备注</button>':duoliNotesRow(r)?'<button type="button" class="btn small" data-withdraw-reason="'+i+'-blocking" onclick="withdrawReasons('+i+',\'blocking\')">源备注</button>':r.reasonAvailable===false?'<span class="muted" data-withdraw-reasons="unavailable" title="当前采集数据未提供自动／人工标识及原因">当前采集未提供原因</span>':'<button class="btn small" data-withdraw-reason="'+i+'-blocking" onclick="withdrawReasons('+i+',\'blocking\')">'+(r.sourceNoteFormat==='game66_withdraw_notes_v1'?'自动出款备注':r.sourceNotesAvailable===true?'风控备注':'自动出款原因')+'</button><button class="btn small withdraw-reject-button" data-withdraw-reason="'+i+'-rejection" onclick="withdrawReasons('+i+',\'rejection\')">'+(r.sourceNoteFormat==='game66_withdraw_notes_v1'?'驳回订单业务备注':r.sourceNotesAvailable===true?'驳回订单备注':'驳回原因')+'</button>')+'<button class="btn small" onclick="withdrawDaily('+i+')">'+(daily?'平台汇总':'日明细')+'</button></div>']:[])];
    const countKeys=operators?['processed','success','rejected']:['total','success','rejected','autoCount','manualCount'];
