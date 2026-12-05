@@ -19,6 +19,21 @@ BEGIN
  END IF;
 END;
 $guard$;
+-- Take the brief metadata lock between active reads, without queuing them.
+DO $quiet_lock$
+DECLARE tried integer;
+BEGIN
+ FOR tried IN 1..48 LOOP
+  BEGIN
+   LOCK TABLE public.ar_collected_orders IN ACCESS EXCLUSIVE MODE NOWAIT;
+   RETURN;
+  EXCEPTION WHEN lock_not_available THEN NULL;
+  END;
+  PERFORM pg_sleep(0.25);
+ END LOOP;
+ RAISE EXCEPTION USING ERRCODE='55P03', MESSAGE='No idle interval for AR clock migration';
+END;
+$quiet_lock$;
 ALTER TABLE public.ar_collected_orders
   ADD COLUMN IF NOT EXISTS dispatched_at timestamp without time zone,
   ADD COLUMN IF NOT EXISTS submitted_at timestamp without time zone,

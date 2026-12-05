@@ -55,6 +55,36 @@ test('payout failure rows use a scoped detail read with bounded paging',async()=
   handler.cleanup();
 });
 
+test('AR timing scopes each report and requires both page grants when entered from auto withdraw',async()=>{
+  const report='payout_stage_analysis',old='auto_withdraw';
+  const q={action:'payoutStageAnalysis',operation:'summary',dateFrom:'2026-12-03',dateTo:'2026-12-03',country:'IN',platformId:query.platformId,amountMin:'100',amountMax:'1000'};
+  const details={...q,operation:'details',detailType:'attempts',provider:'ArbPay',providerKind:'channel',offset:0,limit:30};
+  const h=load();
+  for(const page of [report,old]){
+    await h.api.adminLiveRequest(session,q,undefined,{assigned:true,page});
+    assert(h.calls.at(-1).url.endsWith('/rpc/dashboard_payout_stage_analysis_v1'));
+    const {action,...request}=q;assert.deepEqual(JSON.parse(h.calls.at(-1).init.body),{p_page:page,p_request:request});
+  }
+  await assert.rejects(h.api.adminLiveRequest(session,q,undefined,{assigned:true,page:'overview'}));
+  await assert.rejects(h.api.adminLiveRequest(session,details,undefined,{assigned:true,page:old}));
+  await assert.rejects(h.api.adminLiveRequest(session,{...q,section:'providers'},undefined,{assigned:true,page:old}));
+  assert.throws(()=>h.api.validateAdminLiveRequest({...details,section:'providers'}));
+  for(const changes of [{dateTo:'2026-12-40'},{amountMin:'1000'},{country:'XXZZ'},{amountMin:'1E3'},{limit:5},{platformId:'bad'}])assert.throws(()=>h.api.validateAdminLiveRequest({...q,...changes}));
+  assert.equal(h.api.validateAdminLiveRequest({...q,amountMin:'9007199254740993.1',amountMax:'9007199254740993.11'}).amountMax,'9007199254740993.11');
+  assert.throws(()=>h.api.validateAdminLiveRequest({...details,detailType:'orders'}));
+  for(const [mode,permissions,page,request,ok] of [
+    ['legacy',[],report,q,false],['assigned',[old+'.view',old+'.query'],old,q,false],
+    ['assigned',[report+'.view',report+'.query'],report,details,false],
+    ['assigned',[report+'.view',report+'.query'],report,q,true],
+    ['assigned',[report+'.view',report+'.query',old+'.view',old+'.query'],old,q,true],
+  ]){
+    const client=load(),channel=bridge(client,{roleAccess:()=>({mode,canView:true,permissions})});
+    const event=channel.event('scoped_stage_read',request);event.data.page=page;client.send(event);await flush();
+    assert.equal(client.calls.length,Number(ok));
+    if(!ok)assert.match(channel.replies[0].data.error,/权限/);channel.cleanup();
+  }
+});
+
 test('request validation rejects unknown methods, fields, dates, oversized filters and paging values',()=>{
   const {api}=load();assert.equal(api.validateAdminLiveRequest(query).limit,20);
   for(const input of [null,[],{}, {...query,action:'execute_sql'}, {...query,token:'ignored'}, {...query,platformId:'all'}, {...query,startAt:'2026-09-22'}, {...query,endAt:query.startAt}, {...query,endAt:'2026-11-23T00:00:00Z'}, {...query,direction:'delete'}, {...query,status:'drop'}, {...query,providers:Array(201).fill('p')}, {...query,providers:[{}]}, {...query,orderNumber:'x'.repeat(201)}, {...query,offset:-1}, {...query,offset:1.5}, {...query,limit:1000}, {...query,limit:'20'}, {...query,limit:[20]}, {...query,amountMin:100,amountMax:50}, {...query,startAt:'2026-02-30T00:00:00Z',endAt:'2026-03-05T00:00:00Z'}, {...query,amountMin:NaN}, {...query,amountMax:-1}])assert.throws(()=>api.validateAdminLiveRequest(input));

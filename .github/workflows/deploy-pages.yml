@@ -36,7 +36,7 @@ jobs:
       - run: pnpm test:platform-filters
       - run: pnpm test:comparisons
       - run: pnpm test:security-identity
-      - run: node --test tests/payout-attempt*.test.cjs tests/admin-payout-attempt-failures-ui.test.cjs
+      - run: node --test tests/payout-attempt*.test.cjs tests/admin-payout-attempt-failures-ui.test.cjs tests/payout-stage-*.test.cjs tests/admin-withdraw-stage-link.test.cjs tests/admin-6e-empty-duration-ui.test.cjs tests/ar-parent-withdraw-times.test.cjs
       - run: node tests/dashboard-fresh-login-proof.test.cjs
       - run: node --test tests/dashboard-bootstrap-worker.test.cjs tests/dashboard-bootstrap-client.test.cjs tests/dashboard-bootstrap-recovery-independent.test.cjs
       - run: pnpm test:collector-control
