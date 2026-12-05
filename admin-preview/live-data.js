@@ -72,6 +72,13 @@
   if(group)group[3].splice(group[3].indexOf('provider_payout')+1,0,payoutAttemptsPage);
  }
  if(location.hash==='#'+payoutAttemptsPage){state.page=payoutAttemptsPage;state.navGroup=groupForV3(payoutAttemptsPage)?.[0];}
+ const payoutStagePage='payout_stage_analysis';
+ if(!pages.some(p=>p[0]===payoutStagePage)){
+  pages.push([payoutStagePage,'▦','出款耗时分析','PAYOUT TIMING','出款耗时分析','']);
+  const group=navGroupsV3.find(g=>g[3].includes('auto_withdraw'));
+  if(group)group[3].splice(group[3].indexOf('auto_withdraw')+1,0,payoutStagePage);
+ }
+ if(location.hash==='#'+payoutStagePage){state.page=payoutStagePage;state.navGroup=groupForV3(payoutStagePage)?.[0];}
  if(!pages.some(p=>p[0]==='success_analysis'))pages.push(['success_analysis','▦','成功率分析','SUCCESS RATE ANALYSIS','成功率分析','']);
  const successGroup=navGroupsV3.find(g=>g[0]==='analysis');if(successGroup&&!successGroup[3].includes('success_analysis'))successGroup[3].push('success_analysis');
  if(location.hash==='#success_analysis')state.page='success_analysis';
@@ -87,7 +94,7 @@
  const isChannelStatus=()=>state.page==='channel_status';
  const isSuccessAnalysis=()=>state.page==='success_analysis';
  const isDailyComparison=()=>state.page==='daily_comparison';
- const roleAllowed=(page,action='view')=>['success_analysis','daily_comparison','collector_control','channel_status',payoutAttemptsPage].includes(page)
+ const roleAllowed=(page,action='view')=>['success_analysis','daily_comparison','collector_control','channel_status',payoutAttemptsPage,payoutStagePage].includes(page)
   ? !!window.hensemRoleAccess&&window.hensemRoleAccess.canView===true&&(window.hensemRoleAccess.mode==='owner'||window.hensemRoleAccess.mode==='assigned'&&window.hensemRoleAccess.permissions?.includes(page+'.view')&&window.hensemRoleAccess.permissions?.includes(page+'.'+action))&&typeof window.hensemRoleAllowed==='function'&&window.hensemRoleAllowed(page,action)
   : typeof window.hensemRoleAllowed!=='function'||window.hensemRoleAllowed(page,action);
  const canExportCurrentPage=()=>roleAllowed(state.page,'export')&&(!(isTeamWorkspace(state.page)||isSuccessAnalysis()||isDailyComparison()||isChannelStatus())||roleAllowed(state.page,'query'));
@@ -938,7 +945,7 @@
   try{return await memberCounts.ensure(true,1)}finally{endReadPhases(serial)}
  };
  collectedPage=HensemLiveCollectedData.create({...dedicatedQueryEvents('collected_data'),L,E,C,N,box,table,request:(q,options)=>foregroundRequest(q,options),render:()=>{if(state.page==='collected_data')render()}});
- const withdrawPages=HensemLiveWithdrawPages.create({...dedicatedQueryEvents(isWithdrawPage),L,E,C,R,N,box,table,request:(q,options)=>foregroundRequest(q,options),onLoading:loading=>{L.autoWithdrawLoading=loading;},render:()=>{if(isWithdrawPage(state.page))render()},page:()=>state.page});
+ const withdrawPages=HensemLiveWithdrawPages.create({...dedicatedQueryEvents(isWithdrawPage),L,E,C,R,N,box,table,canStageAnalysis:()=>roleAllowed('payout_stage_analysis','query'),request:(q,options)=>foregroundRequest(q,options),onLoading:loading=>{L.autoWithdrawLoading=loading;},render:()=>{if(isWithdrawPage(state.page))render()},page:()=>state.page});
  function autoWithdrawView(){return withdrawPages.render()}
  async function autoWithdrawLoad(reset=false){return withdrawPages.load(reset)}
  const workorderOperations=window.HensemLiveWorkorderOperations?.create({...dedicatedQueryEvents(isWorkorderOperations),L,E,C,N,box,table,formatTime,page:()=>state.page,request:(q,options)=>foregroundRequest(q,options),render:()=>{if(isWorkorderOperations(state.page))render()},openDrawer:(title,html)=>openDrawer(title,html),renderDaily:workordersView,loadDaily:workordersLoad});
@@ -1120,11 +1127,21 @@
    authority:pageReadAuthority,can:action=>roleAllowed(payoutAttemptsPage,action),active:()=>state.page===payoutAttemptsPage,
    request:q=>foregroundRequest(q),paint:()=>{if(state.page===payoutAttemptsPage)render()}
   });
-  function renderPayoutAttemptsPage(){
+  const payoutStageAnalysis=window.HensemPayoutStageAnalysis?.create({
+   catalog:()=>L.catalog.filter(displayPlatformAllowed),catalogReady:()=>L.catalogReady,catalogError:()=>L.catalogError,retryCatalog:()=>initializeLiveData(),
+   periodBounds:reportPeriodBounds,authority:pageReadAuthority,can:action=>roleAllowed(payoutStagePage,action),active:()=>state.page===payoutStagePage,
+   request:q=>foregroundRequest(q),paint:()=>{if(state.page===payoutStagePage)render()}
+  });
+  window.openPayoutStageAnalysis=function(scope){
+   if(!payoutStageAnalysis||!roleAllowed(payoutStagePage,'view')||!roleAllowed(payoutStagePage,'query'))return;
+   setPage(payoutStagePage,{controlsOnly:true});
+   if(state.page===payoutStagePage)return payoutStageAnalysis.openScope(scope);
+  };
+  function renderPayoutReport(controller, title){
    chrome();document.getElementById('liveFilters')?.style.setProperty('display','none');
    document.querySelector('.title-actions').innerHTML='';
    const host=document.getElementById('page');
-   if(payoutAttempts)payoutAttempts.mount(host);else host.textContent='三方出款失败比例暂时无法显示，请重新加载页面。';
+   if(controller)controller.mount(host);else host.textContent=title+'暂时无法显示，请重新加载页面。';
   }
   function renderCollectorPage(){const field=document.activeElement,editing=field?.id==='collectorComputerName',selection=editing?[field.selectionStart,field.selectionEnd]:null;chrome();document.getElementById('liveFilters')?.style.setProperty('display','none');document.querySelector('.title-actions').innerHTML='';collectorControl?.activate();document.getElementById('page').innerHTML=collectorControl?collectorControl.render():'<div class="live-status" role="alert">采集管理组件尚未载入，请重新加载后台。</div>';if(editing){const next=document.getElementById('collectorComputerName');if(next&&!next.disabled){next.focus({preventScroll:true});next.setSelectionRange?.(...selection)}}document.querySelector('.bottom-note').innerHTML='<span>本机采集管理</span><span>订单入库状态需逐份接入</span>';}
   function renderPage(){syncSuccessIdentity();syncPublishedIdentity();clearHiddenDashboardView();syncFeeLookupIdentity();if(feeLookupBatch&&!currentFeeIntent(feeLookupBatch))cancelFeeLookup();normalizePageDirection();prepareOverviewSections();HensemProviderSticky?.clear();if(isWorkorderOperations(state.page)&&workorderOperations){chrome();if(workorderOperations.isDaily())filters();else document.getElementById('liveFilters')?.style.setProperty('display','none');document.getElementById('page').innerHTML=workorderOperations.render();liveHeader();document.querySelector('.bottom-note').innerHTML='<span>工单运营中心</span><span>'+(workorderOperations.isDeposit()?'已采集工单 · 平台当地时间':'按当前筛选手动查询')+'</span>';return}if(state.page==='provider_config'){chrome();document.getElementById('liveFilters')?.style.setProperty('display','none');document.getElementById('page').innerHTML=providerConfigView();liveHeader();document.querySelector('.bottom-note').innerHTML='<span>Supabase 正式归类读模型</span><span>代收、代付共用分类；冲突与未归类单独列出</span>';return}if(state.page==='teams'||state.page==='platform_systems'){chrome();document.getElementById('liveFilters')?.style.setProperty('display','none');document.getElementById('page').innerHTML=platformAssignmentsView();liveHeader();document.querySelector('.bottom-note').innerHTML='<span>Supabase 团队 / 平台归属</span><span>映射可见；未配置平台单独列出</span>';return}chrome();filters();document.getElementById('page').innerHTML=(phasedReadBusy()&&!quietCollectionQuery()&&!(state.page==='providers'&&L.providerReadMode==='published')?'<div class="live-status live-read-phase" role="status">'+E(readPhase.label)+(state.page==='providers'?'':' · 后续统计依次读取')+'</div>':'')+lifecycleNotice()+content();HensemProviderSticky?.mount();mountOverviewSections();if((state.page==='overview'&&L.overviewQueried||state.page==='merchants'&&L.pageQueried&&L.status==='all'&&!['orderNumber','thirdPartyOrderNumber','memberId','systemOrderId','utr'].some(key=>L[key]))&&L.catalogReady&&!L.loading&&!phasedReadBusy()&&!L.feeLookupLoading&&!L.dirty&&!L.error&&!L.restoredPage&&!localPaginationPaint)memberCounts?.ensure();if(L.pageQueried&&(state.page==='events'||state.page==='providers'&&L.results.length>0)&&L.catalogReady&&!L.loading&&!phasedReadBusy()&&!L.queryRetrying&&!L.dirty&&!L.error&&!L.restoredPage&&!localPaginationPaint)submissionAnalysis?.ensure();}
@@ -1140,7 +1157,7 @@
     if(action&&!roleAllowed(state.page,action)){button.disabled=true;button.title='当前角色没有此操作权限';}
    }
   }
-  render=function(){if(navigationBatch||renderingPage)return;renderingPage=true;try{const paint=()=>{renderPageTabs();if(state.page==='collector_control')renderCollectorPage();else if(state.page===payoutAttemptsPage)renderPayoutAttemptsPage();else if(isSupervisorPage(state.page))renderSupervisorPage();else renderPage();roleControls();snapshotShadow?.sync()};if(submissionAnalysis?.withSnapshot)submissionAnalysis.withSnapshot(paint);else paint()}finally{renderingPage=false}};
+  render=function(){if(navigationBatch||renderingPage)return;renderingPage=true;try{const paint=()=>{renderPageTabs();if(state.page==='collector_control')renderCollectorPage();else if(state.page===payoutAttemptsPage)renderPayoutReport(payoutAttempts,'三方出款失败比例');else if(state.page===payoutStagePage)renderPayoutReport(payoutStageAnalysis,'出款耗时分析');else if(isSupervisorPage(state.page))renderSupervisorPage();else renderPage();roleControls();snapshotShadow?.sync()};if(submissionAnalysis?.withSnapshot)submissionAnalysis.withSnapshot(paint);else paint()}finally{renderingPage=false}};
  syncFilters=function(){};
  toggleCenterV3=function(id){state.navGroup=state.navGroup===id?'':id;renderNavigation()};
 
@@ -1214,7 +1231,7 @@
    if(page==='teams'){L.platformAssignmentsSerial++;L.platformAssignments=null;L.platformAssignmentsLoading=false;L.platformAssignmentsError='';}
   }
   function discardPageTab(key){
-   pageTabs.delete(key);if(key===payoutAttemptsPage)payoutAttempts?.clear();if(key==='channel_status')channelStatus?.clear?.();if(key==='daily_comparison')dailyComparison?.clear?.();workorderOperations?.clear?.(key);
+   pageTabs.delete(key);if(key===payoutAttemptsPage)payoutAttempts?.clear();if(key===payoutStagePage)payoutStageAnalysis?.clear();if(key==='channel_status')channelStatus?.clear?.();if(key==='daily_comparison')dailyComparison?.clear?.();workorderOperations?.clear?.(key);
    const prefix={rates:/^fee(?!Lookup)/,provider_config:/^providerConfig/,teams:/^(platformAssignments|teamPlatform)/}[key];
    if(prefix)for(const field of Object.keys(L).filter(field=>prefix.test(field))){if(/Serial$/.test(field))L[field]++;else if(Object.prototype.hasOwnProperty.call(initialDedicated,field))L[field]=copyControls(initialDedicated[field]);else delete L[field]}
    if(key==='rates')window.HensemLiveRatesRestored?.clear?.();if(key==='collected_data')collectedPage.clear?.();if(key==='payout_config')window.HensemLivePayoutConfig?.clear?.();

@@ -21,6 +21,28 @@ export function validateCollectorControlRequest(p:Record<string,unknown>):Record
  if(operation==="setDesired"&&(typeof p.taskId!=="string"||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(p.taskId)||!["running","stopped"].includes(String(p.desiredState))||!Number.isSafeInteger(p.expectedRevision)||Number(p.expectedRevision)<0))throw Error("任务或版本无效，请刷新后重试");
  return {...p};
 }
+type SubmissionReferencePeriod = {dateFrom:string;dateTo:string;total:number;count:number;missing:number;avgSeconds:number|null};
+type SubmissionReference = {platformId:string;platform:string;country:string;timezone:string;basis:string;current:SubmissionReferencePeriod;previous:SubmissionReferencePeriod};
+function payoutStagePageAllowed(page:unknown,operation:unknown,section:unknown):boolean {
+  if(operation==="submissionReference")return page==="auto_withdraw";
+  return page==="payout_stage_analysis" || page==="auto_withdraw" && operation==="summary" && section!=="providers";
+}
+function validateSubmissionReference(input:unknown,request:Record<string,unknown>):SubmissionReference {
+  const invalid=():never=>{throw Error("申请至提交响应与查询范围不符，请重新查询");};
+  const record=(v:unknown):Record<string,unknown>=>v!==null&&typeof v==="object"&&!Array.isArray(v)?v as Record<string,unknown>:invalid();
+  const value=record(input),date=String(request.dateFrom),previousDate=new Date(Date.parse(date)-86400000).toISOString().slice(0,10);
+  if(typeof value.platformId!=="string"||value.platformId.toLowerCase()!==String(request.platformId).toLowerCase()||
+    value.platform!=="6ECLUB"||value.country!=="IN"||value.timezone!=="Asia/Kolkata"||value.basis!=="source_application_to_submission")return invalid();
+  const period=(v:unknown,expected:string):SubmissionReferencePeriod=>{
+    const item=record(v),{total,count,missing,avgSeconds}=item;
+    if(item.dateFrom!==expected||item.dateTo!==expected||typeof total!=="number"||!Number.isSafeInteger(total)||total<0||
+      typeof count!=="number"||!Number.isSafeInteger(count)||count<0||count>total||missing!==total-count||
+      (count===0?avgSeconds!==null:typeof avgSeconds!=="number"||!Number.isFinite(avgSeconds)||avgSeconds<0))return invalid();
+    return {dateFrom:expected,dateTo:expected,total,count,missing:total-count,avgSeconds:avgSeconds as number|null};
+  };
+  return {platformId:value.platformId,platform:value.platform,country:value.country,timezone:value.timezone,basis:value.basis,
+    current:period(value.current,date),previous:period(value.previous,previousDate)};
+}
 export function validateAdminLiveRequest(input:unknown):Record<string,unknown> {
   if(!input||typeof input!=="object"||Array.isArray(input))throw Error("查询参数无效");
   const p=input as Record<string,unknown>;
@@ -90,6 +112,31 @@ export function validateAdminLiveRequest(input:unknown):Record<string,unknown> {
     return {...p,platformIds:ids.map(id=>String(id).toLowerCase()),components:[...components],export:p.export===true};
   }
   if(p.action==="collectorControl")return validateCollectorControlRequest(p);
+  if(p.action==="payoutStageAnalysis"){
+    const reference=p.operation==="submissionReference",detail=p.operation==="details";
+    const fields=reference?["action","operation","dateFrom","dateTo","platformId","country"]:["action","operation","dateFrom","dateTo","country","platformId","currency","amountMin","amountMax","amountBand"];
+    if(detail)fields.push("detailType","provider","providerKind","offset","limit");else if(!reference)fields.push("section");
+    if(p.section!==undefined&&p.section!=="stages"&&p.section!=="providers"||(!detail&&!reference&&p.operation!=="summary")||Object.keys(p).some(key=>!fields.includes(key))||
+       detail&&p.detailType!=="orders"&&p.detailType!=="attempts")throw Error("出款耗时查询参数无效");
+    const date=(v:unknown)=>typeof v==="string"&&/^20\d{2}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+    if(!date(p.dateFrom)||!date(p.dateTo)||String(p.dateTo)<String(p.dateFrom)||Date.parse(String(p.dateTo))-Date.parse(String(p.dateFrom))>30*86400000)throw Error("请选择 1 至 31 个当地申请日");
+    if(p.platformId!==undefined&&(typeof p.platformId!=="string"||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(p.platformId))||
+       p.country!==undefined&&(typeof p.country!=="string"||!/^[A-Z]{2}$/.test(p.country))||
+       p.currency!==undefined&&(typeof p.currency!=="string"||!/^[A-Z][A-Z0-9]{1,11}$/.test(p.currency)))throw Error("国家、平台或币种无效");
+    if(reference&&(p.platformId===undefined||p.dateFrom!==p.dateTo||p.country!==undefined&&p.country!=="IN"))throw Error("请选择单个印度平台当地申请日");
+    for(const v of [p.amountMin,p.amountMax])if(v!==undefined&&(typeof v!=="string"&&typeof v!=="number"||!/^\d{1,24}(?:\.\d{1,12})?$/.test(String(v))))throw Error("金额范围无效");
+    if(p.amountMin!==undefined&&p.amountMax!==undefined){
+      const scaled=(v:unknown)=>{const [whole,cents=""]=String(v).split(".");return BigInt(whole+cents.padEnd(12,"0"));};
+      if(scaled(p.amountMin)>=scaled(p.amountMax))throw Error("金额上限须大于下限");
+    }
+    if(p.amountBand!==undefined&&!["under100","100to1000","1000to5000","5000plus","unknown"].includes(String(p.amountBand)))throw Error("金额区间无效");
+    if((p.provider!==undefined||p.providerKind!==undefined)&&p.detailType!=="attempts"||
+       p.provider!==undefined&&(typeof p.provider!=="string"||p.provider.trim()!==p.provider||!p.provider||p.provider.length>140||/[\u0000-\u001f\u007f]/.test(p.provider))||
+       p.providerKind!==undefined&&!["provider","channel","unknown"].includes(String(p.providerKind)))throw Error("三方筛选无效");
+    if(p.limit!==undefined&&(!Number.isSafeInteger(p.limit)||Number(p.limit)<1||Number(p.limit)>100)||
+       p.offset!==undefined&&(!Number.isSafeInteger(p.offset)||Number(p.offset)<0))throw Error("分页范围无效");
+    return {...p};
+  }
   if(p.action==="payoutAttempts"){
     const summary=p.operation==="summary",orders=p.operation==="orders",attempts=p.operation==="attempts",failures=p.operation==="failures";
     const fields=["action","operation","dateFrom","dateTo","country","currency","platformId","provider","providerKind","unknownProvider"];
@@ -532,8 +579,10 @@ export async function adminLiveRequest(session:DashboardSession,input:unknown,si
  const specialRpc:Record<string,string>={aggregatePrepared:"dashboard_admin_aggregate_prepared",providerSnapshot:"dashboard_admin_provider_snapshot",channelStatus:"dashboard_admin_live_channel_status",analysisOrders:"dashboard_admin_live_analysis_orders",submissionAnalysis:"dashboard_admin_live_submission_analysis",submissionStreak:"dashboard_admin_live_submission_streak",memberDaily:"dashboard_admin_live_member_daily",pendingSnapshot:"dashboard_admin_live_pending_snapshot",pendingAnalysis:"dashboard_admin_live_pending_analysis",pendingOrders:"dashboard_admin_live_pending_orders",depositStatistics:"dashboard_admin_deposit_statistics",workorderRecords:"dashboard_admin_live_workorder_records",intakeCoverage:"dashboard_admin_live_intake_coverage",reportSummary:"dashboard_admin_live_report_summary",syncHealth:"dashboard_admin_live_sync_health",collectedData:"dashboard_admin_live_collected_data",rates:"dashboard_admin_live_rates",ratesSheet:"dashboard_admin_live_rate_sheet",payoutConfig:"dashboard_admin_live_payout_config",autoWithdraw:"dashboard_admin_live_auto_withdraw",withdrawReasons:"dashboard_admin_live_withdraw_reasons",withdrawNote:"dashboard_admin_live_withdraw_note",depositIssues:"dashboard_admin_live_deposit_issues",workorders:"dashboard_admin_live_workorders",providerConfig:"dashboard_admin_live_provider_config",platformAssignments:"dashboard_admin_live_platform_assignments",providerOptions:"dashboard_admin_live_provider_options",configurationAccess:"dashboard_admin_live_configuration_access",configurationWrite:"dashboard_admin_live_configuration_write"};
  const collectedKyc=request.action==="depositStatistics"&&request.section==="kyc";
  const payoutAttempts=request.action==="payoutAttempts";
+ const payoutStage=request.action==="payoutStageAnalysis";
+ if(payoutStage&&!payoutStagePageAllowed(roleContext?.page,request.operation,request.section))throw Error("出款耗时查询页面无效");
  if(payoutAttempts&&roleContext?.page!=="payout_attempt_failures")throw Error("代付尝试查询页面无效");
- const rpc=payoutAttempts?"dashboard_payout_attempt_failures":collectedKyc?"dashboard_admin_deposit_kyc":request.action==="aggregate"&&request.view==="drilldown"?"dashboard_admin_live_drilldown":specialRpc[String(request.action)]||"dashboard_admin_live_query";
+ const rpc=payoutStage?"dashboard_payout_stage_analysis_v1":payoutAttempts?"dashboard_payout_attempt_failures":collectedKyc?"dashboard_admin_deposit_kyc":request.action==="aggregate"&&request.view==="drilldown"?"dashboard_admin_live_drilldown":specialRpc[String(request.action)]||"dashboard_admin_live_query";
  if(request.action==="aggregatePrepared"&&!PREPARED_AGGREGATE_PAGES.has(roleContext?.page||""))throw Error("统计页面无效");
  if(request.action==="aggregatePrepared"&&request.readMode!==undefined){
   const page=roleContext?.page||"",requests=request.requests as Record<string,unknown>[];
@@ -548,7 +597,7 @@ export async function adminLiveRequest(session:DashboardSession,input:unknown,si
   }
  }
  if(request.action==="aggregatePrepared"&&request.responseProfile!==undefined&&!(request.responseProfile==="time-v1"&&["teamops","teamcountries","teamplatforms"].includes(roleContext?.page||""))&&({"time-v1":"time","amount-v1":"amount","latency-v1":"latency"} as Record<string,string>)[String(request.responseProfile)]!==roleContext?.page)throw Error("统计响应范围与页面不符");
- const response=await adminLiveFetch(base+"/rest/v1/rpc/"+(roleContext?.assigned&&!collectedKyc&&!payoutAttempts?"dashboard_admin_execute":rpc),{method:"POST",body:JSON.stringify(collectedKyc||payoutAttempts?{p_page:payoutAttempts?"payout_attempt_failures":roleContext?.assigned?roleContext.page:null,p_request:Object.fromEntries(Object.entries(request).filter(([key])=>key!=="action"))}:roleContext?.assigned?{p_page:roleContext.page,p_request:request}:request.action==="aggregatePrepared"?{p_page:roleContext?.page,p_request:Object.fromEntries(Object.entries(request).filter(([key])=>key!=="action"))}:{p_request:specialRpc[String(request.action)]?Object.fromEntries(Object.entries(request).filter(([key])=>key!=="action")):request}),headers:{Authorization:`Bearer ${current.access_token}`,apikey:String(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY||""),"Content-Type":"application/json"},signal,cache:"no-store",redirect:"error"});
+ const response=await adminLiveFetch(base+"/rest/v1/rpc/"+(roleContext?.assigned&&!collectedKyc&&!payoutAttempts&&!payoutStage?"dashboard_admin_execute":rpc),{method:"POST",body:JSON.stringify(collectedKyc||payoutAttempts||payoutStage?{p_page:payoutStage?roleContext?.page:payoutAttempts?"payout_attempt_failures":roleContext?.assigned?roleContext.page:null,p_request:Object.fromEntries(Object.entries(request).filter(([key])=>key!=="action"))}:roleContext?.assigned?{p_page:roleContext.page,p_request:request}:request.action==="aggregatePrepared"?{p_page:roleContext?.page,p_request:Object.fromEntries(Object.entries(request).filter(([key])=>key!=="action"))}:{p_request:specialRpc[String(request.action)]?Object.fromEntries(Object.entries(request).filter(([key])=>key!=="action")):request}),headers:{Authorization:`Bearer ${current.access_token}`,apikey:String(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY||""),"Content-Type":"application/json"},signal,cache:"no-store",redirect:"error"});
  if(!response.ok){let code="",serverCode="",queryCancelled=false;try{const body=await response.json();code=typeof body.message==='string'?body.message:'';serverCode=typeof body.code==='string'?body.code:typeof body.error_code==='string'?body.error_code:'';queryCancelled=body.code==='57014'}catch{}
  // The exact ready-only response limit is a bounded transport miss; other
  // capacity, permission and query errors must never be downgraded.
@@ -588,6 +637,7 @@ export async function adminLiveRequest(session:DashboardSession,input:unknown,si
  if(queryCancelled)throw new AdminLiveReadError(adminLiveTimeoutMessage(request.action,request.mode,request.operation),'57014');
  if(/timeout|57014/i.test(code)||response.status===504)throw new AdminLiveReadError(adminLiveTimeoutMessage(request.action,request.mode,request.operation),'ADMIN_LIVE_TIMEOUT');
  throw Error("正式数据查询未完成，请重试；不能据此判断没有数据");}
+ if(payoutStage&&request.operation==="submissionReference")return validateSubmissionReference(await response.json(),request);
  return response.json();
 }
 export function installAdminLiveBridge(options:{source:()=>Window|null|undefined;channel:()=>string;session:DashboardSession|(()=>DashboardSession);target?:Window;roleAccess?:()=>DashboardRoleAccess|null;cancelPendingOnDispose?:boolean;onAccessDenied?:(kind:AdminLiveAccessDenial)=>void}):()=>void{
@@ -634,19 +684,21 @@ export function installAdminLiveBridge(options:{source:()=>Window|null|undefined
      const request=validateAdminLiveRequest(item.request),access=options.roleAccess?.();
      if(item.page!=="providers"||!access?.canView||access.mode==="assigned"&&!["view","query",...(request.export===true?["export"]:[])].every(key=>access.permissions.includes("providers."+key)))throw Error("当前账号没有快照核验权限");
     }
-    const assertPayoutAttemptsAccess=()=>{
-     const request=item.request as {action?:unknown;operation?:unknown};
-     if(request?.action!=="payoutAttempts")return;
-     const access=options.roleAccess?.(),required=["view","query",...(request.operation==="summary"?[]:["detail"])];
-     if(item.page!=="payout_attempt_failures"||!access?.canView||!(access.mode==="owner"||access.mode==="assigned"&&required.every(key=>access.permissions.includes(item.page+"."+key))))throw permissionError("当前账号没有此页面或明细权限","role_denied");
+    const assertPayoutReportAccess=()=>{
+     const request=item.request as {action?:unknown;operation?:unknown;section?:unknown};
+     const stage=request?.action==="payoutStageAnalysis";
+     if(!stage&&request?.action!=="payoutAttempts")return;
+     const access=options.roleAccess?.(),required=["view","query",...(request.operation==="summary"||stage&&request.operation==="submissionReference"?[]:["detail"])];
+     const report=stage?"payout_stage_analysis":"payout_attempt_failures",pages=stage&&item.page==="auto_withdraw"?[report,item.page]:[report];
+     if(!pages.includes(item.page)||stage&&!payoutStagePageAllowed(item.page,request.operation,request.section)||!access?.canView||!(access.mode==="owner"||access.mode==="assigned"&&pages.every(page=>required.every(key=>access.permissions.includes(page+"."+key)))))throw permissionError("当前账号没有此页面或明细权限","role_denied");
     };
-    assertPayoutAttemptsAccess();
+    assertPayoutReportAccess();
     if((item.request as {action?:unknown})?.action==="collectorControl"){
      const request=validateAdminLiveRequest(item.request),access=options.roleAccess?.(),permission=request.operation==="overview"?"view":"edit";
      if(item.page!=="collector_control"||!access?.canView||!(access.mode==="owner"||access.mode==="assigned"&&access.permissions.includes("collector_control.view")&&access.permissions.includes("collector_control."+permission)))throw Error("当前账号没有采集管理操作权限");
     }
     const result=await adminLiveRequest(inputSession,item.request,controller.signal,{assigned:options.roleAccess?.()?.mode==="assigned",page:item.page},observeSession);
-    assertPayoutAttemptsAccess();
+    assertPayoutReportAccess();
     if(Date.now()>=item.deadline)stop(item,true);
     // Token rotation within one account does not invalidate a successful read.
     // An old account must never deliver its data into the current document.
@@ -731,7 +783,7 @@ export function makeAdminLiveDocument(html:string,channel:string,roleAccess?:Das
  window.hensemDataScope=${JSON.stringify({mode:dataScope?.mode==="all"?"all":"selected",identity:typeof dataScope?.identity==="string"?dataScope.identity.slice(0,1000):"unverified"}).replace(/</g,"\\u003c").replace(/\u2028/g,"\\u2028").replace(/\u2029/g,"\\u2029")};
  const retiredAdminRoutes=${encode(retiredAdminRoutes)};
  const isRetiredRoute=page=>Object.prototype.hasOwnProperty.call(retiredAdminRoutes,page);
- window.hensemRoleAllowed=function(page,action='view'){const access=window.hensemRoleAccess;if(page==='collector_control'||page==='channel_status'||page==='payout_attempt_failures')return access.canView===true&&(access.mode==='owner'||access.mode==='assigned'&&access.permissions.includes(page+'.view')&&access.permissions.includes(page+'.'+action));return !isRetiredRoute(page)&&access.canView===true&&(access.mode!=='assigned'||access.permissions.includes(page+'.view')&&access.permissions.includes(page+'.'+action))};
+ window.hensemRoleAllowed=function(page,action='view'){const access=window.hensemRoleAccess;if(page==='collector_control'||page==='channel_status'||page==='payout_attempt_failures'||page==='payout_stage_analysis')return access.canView===true&&(access.mode==='owner'||access.mode==='assigned'&&access.permissions.includes(page+'.view')&&access.permissions.includes(page+'.'+action));return !isRetiredRoute(page)&&access.canView===true&&(access.mode!=='assigned'||access.permissions.includes(page+'.view')&&access.permissions.includes(page+'.'+action))};
  window.hensemAdminInitialPage=${encode(initialPage)};
  // No arbitrary URL, host query string or authentication fragment crosses the
  // frame boundary. The menu independently validates its allowed page IDs.
@@ -743,11 +795,12 @@ export function makeAdminLiveDocument(html:string,channel:string,roleAccess?:Das
    const page=request?.action==='payoutConfig'?'payout_config':window.hensemCurrentAdminPage?.()||window.hensemAdminInitialPage;
    const operation=(request?.action==='depositStatistics'&&request.section==='recovery'||request?.action==='providerSnapshot')&&request.export===true?'export':request?.action==='collectorControl'?(request.operation==='overview'?'view':'edit'):request?.action==='withdrawNote'?'edit':request?.action==='configurationWrite'?(request.operation==='grant'?'grant':'edit'):['catalog','providerOptions','configurationAccess'].includes(request?.action)?'view':'query';
    if(request?.action==='payoutAttempts'&&page!=='payout_attempt_failures'){reject(error('代付尝试查询页面无效','ROLE_DENIED'));return;}
+   if(request?.action==='payoutStageAnalysis'&&(!(${payoutStagePageAllowed.toString()})(page,request.operation,request.section)||!window.hensemRoleAllowed('payout_stage_analysis','query')||request.operation==='details'&&!window.hensemRoleAllowed('payout_stage_analysis','detail'))){reject(error('当前账号没有出款耗时分析权限','ROLE_DENIED'));return;}
    if(request?.action==='providerSnapshot'&&page!=='providers'){reject(error('快照核验仅在代收汇总页面可用','ROLE_DENIED'));return;}
    if(request?.action==='collectorControl'&&page!=='collector_control'){reject(error('采集管理页面无效','ROLE_DENIED'));return;}
    if(request?.providerHourMatrix===true&&page!=='time'||request?.providerAmountMatrix===true&&page!=='amount'){reject(error('成功率矩阵与当前分析页面不匹配','ROLE_DENIED'));return;}
    if(!window.hensemRoleAllowed(page,operation)){reject(error('当前角色没有此页面或操作权限','ROLE_DENIED'));return;}
-   const detail=request?.action==='payoutAttempts'&&request.operation!=='summary'||request?.action==='aggregatePrepared'&&request.requests?.some(q=>q.view==='drilldown')||['details','query','analysisOrders','pendingOrders'].includes(request?.action)||['submissionAnalysis','submissionStreak'].includes(request?.action)&&['members','memberOrders'].includes(request.operation)||request?.action==='aggregate'&&request.view==='drilldown'||request?.action==='workorderRecords'&&['detail','orderDetail'].includes(request.operation)||request?.action==='depositStatistics'&&(request.section==='details'||request.section==='kyc'&&request.dimension==='orders'||request.section==='recovery'&&request.view==='details')||request?.action==='depositIssues'&&page==='deposit_statistics';
+   const detail=request?.action==='payoutStageAnalysis'&&request.operation==='details'||request?.action==='payoutAttempts'&&request.operation!=='summary'||request?.action==='aggregatePrepared'&&request.requests?.some(q=>q.view==='drilldown')||['details','query','analysisOrders','pendingOrders'].includes(request?.action)||['submissionAnalysis','submissionStreak'].includes(request?.action)&&['members','memberOrders'].includes(request.operation)||request?.action==='aggregate'&&request.view==='drilldown'||request?.action==='workorderRecords'&&['detail','orderDetail'].includes(request.operation)||request?.action==='depositStatistics'&&(request.section==='details'||request.section==='kyc'&&request.dimension==='orders'||request.section==='recovery'&&request.view==='details')||request?.action==='depositIssues'&&page==='deposit_statistics';
    if(detail&&!window.hensemRoleAllowed(page,'detail')){reject(error('当前角色没有查看明细权限','ROLE_DENIED'));return;}
 
    const signal=options.signal;if(signal&&signal.aborted){reject(error('查询已取消','ADMIN_LIVE_CANCELLED'));return;}

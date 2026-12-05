@@ -17,6 +17,7 @@ function loadTs(filename) {
   const localRequire = (specifier) => {
     const target = specifier.startsWith("@/") ? path.join(root, "src", specifier.slice(2))
       : specifier.startsWith(".") ? path.resolve(path.dirname(filename), specifier) : null;
+    if (target?.endsWith(".ts") && fs.existsSync(target)) return loadTs(target);
     return target && fs.existsSync(`${target}.ts`) ? loadTs(`${target}.ts`) : nativeRequire(specifier);
   };
   new Function("require", "module", "exports", source)(localRequire, module, module.exports);

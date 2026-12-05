@@ -394,6 +394,30 @@
       ]
     },
     {
+      "id": "payout_stage_analysis",
+      "moduleId": "merchant",
+      "moduleLabel": "商户运营中心",
+      "label": "出款耗时分析",
+      "actions": [
+        {
+          "id": "view",
+          "label": "查看目录与页面"
+        },
+        {
+          "id": "query",
+          "label": "查询数据"
+        },
+        {
+          "id": "detail",
+          "label": "查看明细"
+        }
+      ],
+      "requests": [
+        "catalog",
+        "payoutStageAnalysis"
+      ]
+    },
+    {
       "id": "withdraw_operators",
       "moduleId": "merchant",
       "moduleLabel": "商户运营中心",

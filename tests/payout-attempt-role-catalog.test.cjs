@@ -55,3 +55,16 @@ test('conflicting existing registrations cannot acquire new permissions', async 
     assert.deepEqual(await read(db), partial);
   } finally { await db.close(); }
 });
+
+test('AR timing adds a separate assignable role and does not widen other menus on first install or replay', async () => {
+  const db = new PGlite(), id = 'payout_stage_analysis';
+  const operation = fs.readFileSync(path.join(root,'supabase/operations/payout-stage-role-catalog.sql'),'utf8');
+  const previous = {pages: [{id:'auto_withdraw',moduleId:'merchant',requests:['autoWithdraw']},{id:'other'}],permissions:[{key:'auto_withdraw.view'}]};
+  try {
+    await installFixture(db,previous);
+    const entry=frontend.pages.find(p=>p.id===id);
+    const expected={pages:[previous.pages[0],entry,previous.pages[1]],permissions:[...previous.permissions,...['view','query','detail'].map(action=>({key:id+'.'+action}))]};
+    await db.exec(operation);assert.deepEqual(await read(db),expected);
+    await db.exec(operation);assert.deepEqual(await read(db),expected);
+  } finally {await db.close();}
+});
