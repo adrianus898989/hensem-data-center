@@ -188,14 +188,16 @@ export function validatePayoutRequest(v: unknown, source: string): Obj {
     for (const key of ["submitted_at", "status_at"]) {
       if (a[key] != null && !stamp(a[key])) invalid();
     }
-    if (
-      a.failure_reason != null &&
-      (typeof a.failure_reason !== "string" || a.failure_reason.length > 160)
-    ) invalid();
-    a.failure_reason =
-      typeof a.failure_reason === "string" && REASONS.has(a.failure_reason)
-        ? a.failure_reason
-        : null;
+    const reason = a.failure_reason;
+    if (reason != null && (typeof reason !== "string" || reason.length > 160)) {
+      invalid();
+    }
+    const arCallbackFailure = source === "AR" && a.status === "failed" &&
+      reason === "三方回调出款失败";
+    a.failure_reason = typeof reason === "string" &&
+        (REASONS.has(reason) || arCallbackFailure)
+      ? reason
+      : null;
     attemptKeys.push(JSON.stringify([a.order_id, a.attempt_id]));
   }
   unique(orderKeys);
