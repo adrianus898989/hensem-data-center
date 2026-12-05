@@ -10,12 +10,13 @@ const batch=(extra={},row={})=>({action:'ingest',batch_id:randomUUID(),source_sy
 const req=(payload,extra={})=>new Request('https://synthetic/functions/v1/ar-order-ingest',{method:'POST',headers:{'X-AR-Key':key,'content-type':'application/json'},body:JSON.stringify(payload),...extra});
 const ack=p=>p.action==='check'?{ok:true,source_system:'AR',details_version:1,scope_count:41}:{ok:true,batch_id:p.batch_id,order_count:p.orders.length,status:'accepted',...(p.money_format_version===1?{money_format_version:1,money_local_count:1,money_usdt_count:1,money_missing_local_count:0}:{})};
 
-test('deployed v2 baseline is preserved outside the two optional member-fact validation changes',()=>{
- const baseline=fs.readFileSync(path.join(root,'tests/fixtures/ar-order-ingest-production.ts'),'utf8');
- const production=baseline.slice(0,baseline.indexOf('if(import.meta.main'));
- const handler=fs.readFileSync(path.join(root,'supabase/functions/ar-order-ingest/handler.ts'),'utf8');
- const restored=handler.replace("const MEMBER_FIELDS = ['member_level','recharge_count'];\n",'').replace(/    if \(!object\(row\)\) invalid\(\);\n    const required=[\s\S]*?\n    if \(!text\(row\.order_no/,"    if (!object(row)) invalid(); exact(row,dual?[...FIELDS,...MONEY_FIELDS]:FIELDS);\n    if (!text(row.order_no");
- assert.equal(restored.trimEnd(),production.trimEnd());assert.match(baseline,/exact\(row,dual\?\[\.\.\.FIELDS,\.\.\.MONEY_FIELDS\]:FIELDS\)/);
+test('the single-order validator retains deployed v9 outside optional withdrawal time support',()=>{
+ const file=path.join(root,'supabase/functions/ar-order-ingest/base_handler.ts');
+ const restored=fs.readFileSync(file,'utf8')
+  .replace("const WITHDRAW_TIMES = ['dispatched_at', 'submitted_at'];\n",'')
+  .replace("['user_remark', ...WITHDRAW_TIMES]","['user_remark']")
+  .replace("    if (WITHDRAW_TIMES.some(field => Object.hasOwn(row,field) && !localTime(row[field]))) invalid();\n",'');
+ assert.equal(createHash('sha256').update(restored).digest('hex'),'44e73684a095a90c3ef2438ecdb5851b43dd75246ba55e30929dacbcaf1883cd');
 });
 test('old twelve-field, either optional field and explicit null remain valid without synthesizing facts',()=>{
  for(const row of [{},{member_level:null,recharge_count:null},{member_level:0},{recharge_count:0},{member_level:9999,recharge_count:999999999}]){
