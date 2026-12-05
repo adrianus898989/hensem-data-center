@@ -101,8 +101,14 @@ test('scoped receiver to sealed snapshot to signed report to two-provider parent
     assert.equal(seen[1].rows[0].attemptCount,2);
     await ui.command('attempts',0);
     assert.deepEqual(seen[2].rows.map(a=>a.provider),['ArbPay','BussPay']);
-    assert.match(ui.html(),/ArbPay.*BussPay/s);
-    assert.doesNotMatch(ui.html(),/500\.00/);
+    const history = ui.html();
+    const header = history.match(/<header>(.*?)<\/header>/s)[1];
+    assert.match(header,/主单提现金额 500\.00 INR/);
+    assert.equal((history.match(/500\.00/g)||[]).length,1);
+    const attemptRows = history.match(/<tbody>(.*?)<\/tbody>/s)[1];
+    assert.match(attemptRows,/ArbPay.*BussPay/s);
+    assert.doesNotMatch(attemptRows,/500\.00/);
+    assert.doesNotMatch(history,/单次代付金额/);
     await db.exec('reset role; set role service_role');
     await submit({...batch,...revision,batch_id:crypto.randomUUID(),orders:[],attempts:[batch.attempts[0]]});
     assert.equal((await submit({...revision,action:'seal',batch_id:crypto.randomUUID(),source_order_count:1,

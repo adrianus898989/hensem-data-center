@@ -4,11 +4,16 @@
  const text=value=>value===null||value===undefined||value===''?'—':escape(value);
  const integer=value=>Number.isSafeInteger(Number(value))&&Number(value)>=0&&value!=null?Number(value).toLocaleString('en-US'):'—';
  const percentage=value=>value!=null&&Number.isFinite(Number(value))?(Number(value)*100).toFixed(2)+'%':'—';
+ const knownAmount=value=>(typeof value==='string'||typeof value==='number')&&/^[-+]?\d+(?:\.\d+)?$/.test(String(value));
  function amount(value,missing){
   if(missing>0)return '<span class="pa-missing">缺 '+integer(missing)+' 笔金额</span>';
-  if(value==null||!/^[-+]?\d+(?:\.\d+)?$/.test(String(value)))return '<span class="pa-missing">未提供</span>';
+  if(!knownAmount(value))return '<span class="pa-missing">未提供</span>';
   const [whole,cents='']=String(value).split('.');
   return whole.replace(/\B(?=(\d{3})+(?!\d))/g,',')+'.'+cents.replace(/0+$/,'').padEnd(2,'0');
+ }
+ function amountWithCurrency(value,currency){
+  const unit=currency?' '+escape(currency):knownAmount(value)?'（币种未提供）':'';
+  return amount(value)+unit;
  }
  const dateFormatters=new Map();
  function localTime(value,zone){
@@ -105,15 +110,18 @@
   ['RISK_REJECTED','风控拒绝'],['INVALID_PAYMENT_DETAILS','收款资料无效'],['PAYMENT_FAILED','支付失败'],
   ['CALLBACK_FAILED','回调失败'],['CANCELLED','已取消'],['SYSTEM_ERROR','系统错误'],['OTHER','其他']
  ]);
- function failureReason(value){
+ function failureReason(value,prefix=''){
   if(!value)return '<span class="pa-caption">未采集到原因</span>';
-  return '<span class="pa-failure-reason" title="'+escape(value)+'">'+escape(reasonLabels.get(value)||value)+'</span>';
+  return '<span class="pa-failure-reason" title="'+escape(value)+'">'+escape(prefix+(reasonLabels.get(value)||value))+'</span>';
  }
- function attemptReason(row,showMissing){
+ function attemptReason(row,showMissing,source=row.source){
   const message=typeof row.providerDetailMessage==='string'?row.providerDetailMessage.trim():'';
   if(!row.failureReason&&!message)return showMissing?failureReason(null):'—';
   const parts=[];
-  if(row.failureReason)parts.push(failureReason(row.failureReason));
+  if(row.failureReason){
+   const prefix=source==='AR'&&row.failureReason==='三方回调出款失败'?'回调备注：':'';
+   parts.push(failureReason(row.failureReason,prefix));
+  }
   if(message){
    const label=message==='artificial cancel'?'人工取消（artificial cancel）':message;
    parts.push('<span class="pa-failure-reason">第三方详情消息：'+escape(label)+'</span>');
@@ -233,15 +241,17 @@
    const header='<header>'+act('back','返回三方统计')+'<h2>失败记录</h2><span>'+title+'</span></header>';
    if(!data)return '<section class="pa-panel">'+header+(busy?'<div class="pa-empty" role="status">正在读取失败记录…</div>':'')+'</section>';
    const counts='<div class="pa-failure-counts">汇总提交 '+integer(detail.submitted)+' 次 · 失败 '+integer(data.total)+' 次 · 涉及 '+integer(data.failedOrders)+' 张主单 · '+
-    '已记录逐次失败原因 '+integer(data.withReason)+' 次</div>';
+    '已记录逐次失败说明 '+integer(data.withReason)+' 次</div>';
    const rows=data.rows;
    const columns=[
     ['平台',r=>text(r.platform)],['主订单号',(r,index)=>recordLink('attempts',index,r.orderId,'查看主单 '+r.orderId+' 的全部代付尝试')],
+    ['主单提现金额',r=>amountWithCurrency(r.orderAmount,r.currency||scope.currency)],
     ['失败原因',r=>attemptReason(r,data.withReason>0)],['该单失败次数',r=>integer(r.orderFailedAttempts)],
     ['源状态',r=>text(r.sourceStatus),'sourceStatus'],['状态时间（当地）',r=>localTime(r.statusAt,r.timezone),'statusAt'],
     ['提交时间（当地）',r=>localTime(r.submittedAt,r.timezone),'submittedAt'],['子订单号',r=>text(r.subOrderNo),'subOrderNo'],
     ['三方订单号',r=>text(r.thirdPartyOrderNo),'thirdPartyOrderNo'],['渠道',r=>text(r.channel),'channel'],
-    ['单次金额',r=>amount(r.amount)],['操作人',r=>text(r.operator),'operator']
+    ...(rows.some(r=>knownAmount(r.amount))?[['单次代付金额',r=>amountWithCurrency(r.amount,r.currency||scope.currency)]]:[]),
+    ['操作人',r=>text(r.operator),'operator']
    ].filter(([,,key])=>!key||rows.some(r=>r[key]!=null&&r[key]!==''));
    const list=rows.length?table(columns.map(([label])=>label),rows.map((r,index)=>columns.map(([,render])=>render(r,index))),'逐次失败记录')
     :'<div class="pa-empty">当前可见数据中没有对应的失败记录</div>';
@@ -258,13 +268,21 @@
      const statusHeader=data.rows.some(r=>r.source==='NEWAR')?'原提现主单状态':'主单状态';
      body=table(['主订单号','平台','申请时间（当地）','币种','主单金额',statusHeader,'代付次数','失败次数','预期次数','明细'],data.rows.map((r,i)=>[text(r.orderId),text(r.platform),localTime(r.appliedAt,r.timezone),text(r.currency),amount(r.amount),r.source==='NEWAR'?parentState(r.parentStateEvidence,r.timezone):text(r.status),integer(r.attemptCount),integer(r.failedAttempts),integer(r.expectedAttempts),act('attempts','查看全部尝试',i)]),title);
     }
-    else body=table(['尝试标识','三方','渠道','子订单号','三方订单号','状态','源状态','操作人','提交时间（当地）','状态时间（当地）','币种','尝试金额','失败原因'],data.rows.map(r=>[text(r.attemptId),text(r.provider),text(r.channel),text(r.subOrderNo),text(r.thirdPartyOrderNo),text(statusLabels[r.status]||r.status),text(r.sourceStatus),text(r.operator),localTime(r.submittedAt,detail.order.timezone),localTime(r.statusAt,detail.order.timezone),text(r.currency),amount(r.amount),r.status==='failed'?attemptReason(r,true):text(r.failureReason)]),title);
+    else{
+     const showAmounts=data.rows.some(r=>knownAmount(r.amount));
+     const headers=['尝试标识','三方','渠道','子订单号','三方订单号','状态','源状态','操作人','提交时间（当地）','状态时间（当地）','币种',...(showAmounts?['单次代付金额']:[]),'失败原因'];
+     body=table(headers,data.rows.map(r=>[
+      text(r.attemptId),text(r.provider),text(r.channel),text(r.subOrderNo),text(r.thirdPartyOrderNo),text(statusLabels[r.status]||r.status),text(r.sourceStatus),text(r.operator),
+      localTime(r.submittedAt,detail.order.timezone),localTime(r.statusAt,detail.order.timezone),text(r.currency||detail.order.currency),
+      ...(showAmounts?[amount(r.amount)]:[]),r.status==='failed'?attemptReason(r,true,data.source??detail.order.source):text(r.failureReason)
+     ]),title);
+    }
     body+=pager(data.offset,data.hasMore);
    }else if(busy)body='<div class="pa-empty" role="status">读取中…</div>';
-   let parent='';
+   let parent=isOrders?'':'<span class="pa-caption">主单提现金额 '+amountWithCurrency(detail.order.orderAmount,detail.order.currency)+'</span>';
    if(!isOrders&&data&&(data.source??detail.order.source)==='NEWAR'){
     const evidence=Object.hasOwn(data,'parentStateEvidence')?data.parentStateEvidence:detail.order.parentStateEvidence;
-    parent='<span class="pa-caption">原提现主单状态 '+parentState(evidence,detail.order.timezone)+'</span>';
+    parent+='<span class="pa-caption">原提现主单状态 '+parentState(evidence,detail.order.timezone)+'</span>';
    }
    if(!isOrders&&data?.parentBackendNote){
     parent+='<span class="pa-caption">主单后台备注（节选）：'+escape(data.parentBackendNote)+'</span>';
@@ -359,7 +377,9 @@
   function openAttempts(index){
    if(level!=='orders'&&level!=='failures')return;
    const row=detail?.[level]?.rows[index];if(!row||!allowed('attempts'))return;
-   level='attempts';detail.order=row;detail.attempts=null;
+   // A failure row's amount belongs to the attempt; only the orders list uses amount for the parent.
+   detail.order={...row,orderAmount:level==='orders'?row.amount:row.orderAmount,currency:row.currency||detail.filters.currency};
+   level='attempts';detail.attempts=null;
    // A parent may fail with one provider and succeed with a different one.
    const {provider,providerKind,unknownProvider,...cohort}=detail.filters;
    detail.attemptParams={...cohort,platformId:row.platformId,runId:row.runId,orderId:row.orderId};

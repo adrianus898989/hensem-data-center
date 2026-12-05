@@ -102,7 +102,7 @@ test('all-provider attempts on one parent, private fields excluded and returns u
  const {ui,calls}=fixture();ui.change('provider','ArbPay');await ui.query();await ui.command('orders',0);
  assert.match(ui.html(),/demo-master/);assert.equal(calls[1].provider,'ArbPay');await ui.command('attempts',0);
  assert.equal(calls[2].runId,runId);assert.equal(calls[2].orderId,order.orderId);assert.equal(calls[2].provider,undefined);
- assert.match(ui.html(),/ArbPay.*BussPay/s);assert.match(ui.html(),/&amp;retry/);assert.doesNotMatch(ui.html(),/PRIVATE_BANK|PRIVATE_MEMBER|500.00/);
+ assert.match(ui.html(),/ArbPay.*BussPay/s);assert.match(ui.html(),/&amp;retry/);assert.match(ui.html(),/主单提现金额 500\.00 INR/);assert.doesNotMatch(ui.html(),/PRIVATE_BANK|PRIVATE_MEMBER|单次代付金额/);
  ui.command('back');assert.match(ui.html(),/demo-master/);ui.command('back');assert.match(ui.html(),/三方统计/);assert.equal(calls.length,3);
 });
 test('NEWAR parent status and capture time are localized separately from the attempt status and amount',async()=>{
@@ -115,7 +115,7 @@ test('NEWAR parent status and capture time are localized separately from the att
  await ui.command('orders',0);const orders=ui.html();assert.match(orders,/原提现主单状态/);assert.match(orders,/已提交（Submitted）/);assert.match(orders,/2026-12-02 10:00:00/);assert.doesNotMatch(orders,/晚于代付快照/);
  await ui.command('attempts',0);const attempts=ui.html();
  assert.match(attempts,/原提现主单状态 审核通过（Pass）/);assert.match(attempts,/2026-12-02 12:00:00<\/time> · 晚于代付快照/);
- assert.match(attempts,/<td>失败<\/td><td>Rejected<\/td>/);assert.match(attempts,/未提供/);assert.doesNotMatch(attempts,/Submitted|500\.00/);
+ assert.match(attempts,/<td>失败<\/td><td>Rejected<\/td>/);assert.match(attempts,/主单提现金额 500\.00 INR/);assert.doesNotMatch(attempts,/Submitted|单次代付金额/);
  ui.command('back');ui.command('back');assert.equal(ui.html(),summary);
 });
 test('unverified parent state stays unverified in lists and drilldowns, including after an earlier match',async()=>{
@@ -284,7 +284,7 @@ test('failure count opens individual failures and reasons under the exact group;
  assert.equal((summary.match(/data-pa-action="failures"/g)||[]).length,1);
  assert.equal(ui.command('failures',1),undefined);assert.equal(reads.length,1);
  await ui.command('failures',0);
- const first=ui.html();assert.match(first,/失败 790 次 · 涉及 775 张主单 · 已记录逐次失败原因 518 次/);
+ const first=ui.html();assert.match(first,/失败 790 次 · 涉及 775 张主单 · 已记录逐次失败说明 518 次/);
  assert.match(first,/拒绝 &lt;code&gt;/);assert.match(first,/未采集到原因/);assert.match(first,/first-page/);
  assert.deepEqual([reads[1].operation,reads[1].country,reads[1].provider,reads[1].providerKind,reads[1].currency],['failures','IN','Arb-UPI','channel','INR']);
  failNext=true;await ui.command('next');assert.match(ui.html(),/暂时不可用/);
@@ -328,7 +328,7 @@ test('verified provider detail stays on its failed attempt and the parent note s
  const summary=ui.html();assert.match(summary,/3 \/ 6/);assert.match(summary,/50.00%/);assert.doesNotMatch(summary,evidence);
  await ui.command('failures',0);
  const failed=ui.html();
- assert.match(failed,/汇总提交 4 次 · 失败 3 次 · 涉及 2 张主单 · 已记录逐次失败原因 0 次/);
+ assert.match(failed,/汇总提交 4 次 · 失败 3 次 · 涉及 2 张主单 · 已记录逐次失败说明 0 次/);
  assert.match(rowFor(failed,'target-sub'),/第三方详情消息：人工取消（artificial cancel）/);
  assert.doesNotMatch(rowFor(failed,'target-sub'),/未采集到原因/);
  assert.doesNotMatch(rowFor(failed,'sibling-sub'),evidence);
@@ -356,4 +356,53 @@ test('stored failure reason and escaped provider message share a cell; an empty 
  const sameCell=/<td><span[^>]+>超时<\/span><br><span[^>]+>第三方详情消息：detail &lt;retry&gt;<\/span><\/td>/;
  await ui.query();await ui.command('failures',0);assert.match(ui.html(),sameCell);
  await ui.command('attempts',0);assert.match(ui.html(),sameCell);assert.doesNotMatch(ui.html(),/主单后台备注|<retry>/);
+});
+
+test('failure pages and histories distinguish the selected parent amount from optional per-attempt amounts including zero',async()=>{
+ const base={...order,source:'AR',orderId:'first',orderAmount:'12345678901234567.012300',amount:null};
+ const missing={...base,orderId:'older',orderAmount:undefined,amount:7,currency:undefined};
+ const zero={...base,orderId:'zero',orderAmount:0,amount:0};
+ const trace=[{attemptId:'paid',amount:'25.67',currency:'INR',status:'success'},
+  {attemptId:'uncharged',amount:0,currency:'INR',status:'failed'},{attemptId:'unknown',amount:null,currency:'INR',status:'failed'}];
+ const {ui}=fixture({request:async q=>{
+  if(q.operation==='summary')return sample;
+  if(q.operation==='failures')return {rows:q.offset===60?[zero]:q.offset?[base]:[base,missing,zero],total:61,failedOrders:61,withReason:0,hasMore:q.offset<60};
+  return {rows:q.orderId==='first'&&!q.offset?trace:[{attemptId:'single-attempt',status:'failed',amount:q.orderId==='zero'?0:null}],hasMore:q.orderId==='first'&&!q.offset};
+ }});
+ const tableRow=(html,content)=>Array.from(html.matchAll(/<tr>([\s\S]*?)<\/tr>/g),m=>m[1]).find(r=>r.includes(content));
+ const header=html=>html.match(/<header>([\s\S]*?)<\/header>/)[1];
+ await ui.query();await ui.command('failures',0);const list=ui.html();
+ assert.match(list,/<th scope="col">主订单号<\/th><th scope="col">主单提现金额<\/th>/);
+ assert.match(list,/<th scope="col">单次代付金额<\/th>/);
+ assert.match(tableRow(list,'主单 first'),/12,345,678,901,234,567\.0123 INR/);
+ assert.match(tableRow(list,'主单 older'),/未提供<\/span> INR/);assert.match(tableRow(list,'主单 older'),/7\.00 INR/);
+ assert.equal((tableRow(list,'主单 zero').match(/>0\.00 INR</g)||[]).length,2);
+ await ui.command('attempts',1);let history=ui.html();
+ assert.match(header(history),/主单提现金额 .*未提供<\/span> INR/);assert.doesNotMatch(history,/7\.00|单次代付金额/);
+ ui.command('back');await ui.command('attempts',2);
+ assert.match(header(ui.html()),/主单提现金额 0\.00 INR/);assert.match(ui.html(),/<th scope="col">单次代付金额<\/th>/);
+ ui.command('back');await ui.command('attempts',0);history=ui.html();
+ assert.match(header(history),/12,345,678,901,234,567\.0123 INR/);assert.equal(history.split('12,345,678,901,234,567.0123').length-1,1);
+ assert.match(history,/<th scope="col">单次代付金额<\/th>/);
+ assert.match(tableRow(history,'uncharged'),/<td>0\.00<\/td>/);assert.match(tableRow(history,'unknown'),/未提供/);
+ await ui.command('next');assert.doesNotMatch(ui.html(),/单次代付金额/);assert.match(header(ui.html()),/12,345,678,901,234,567\.0123 INR/);
+ ui.command('back');assert.equal(ui.html(),list);await ui.command('next');
+ assert.match(ui.html(),/主单提现金额/);assert.doesNotMatch(ui.html(),/单次代付金额/);
+ await ui.command('next');assert.match(ui.html(),/<th scope="col">单次代付金额<\/th>/);
+});
+
+test('old AR exposes a callback note only for the exact recorded note and retains its independent third-party number',async()=>{
+ const literal='三方回调出款失败';
+ const verified={...order,source:'AR',attemptId:'recorded',subOrderNo:'sub-1',thirdPartyOrderNo:'AR-CALLBACK-123',status:'failed',failureReason:literal};
+ const ordinary={...verified,attemptId:'ordinary',subOrderNo:'sub-2',thirdPartyOrderNo:'AR-CALLBACK-234',sourceStatus:literal,failureReason:null};
+ const otherSource={...verified,attemptId:'other-source',subOrderNo:'sub-3',source:'NEWAR',providerDetailMessage:'artificial cancel'};
+ const {ui}=fixture({request:async q=>q.operation==='summary'?sample:q.operation==='failures'
+  ?{rows:[verified,ordinary,otherSource],total:3,failedOrders:1,withReason:2,hasMore:false}
+  :{source:'AR',rows:[{...verified,source:undefined},ordinary],hasMore:false}});
+ await ui.query();await ui.command('failures',0);
+ let html=ui.html();assert.equal(html.split('回调备注：'+literal).length-1,1);
+ assert.match(html,/<th scope="col">三方订单号<\/th>/);assert.match(html,/<td>AR-CALLBACK-123<\/td>/);assert.match(html,/第三方详情消息：人工取消（artificial cancel）/);
+ assert.doesNotMatch(html,/回调传输故障/);
+ await ui.command('attempts',0);html=ui.html();assert.equal(html.split('回调备注：'+literal).length-1,1);
+ assert.match(html,/<td>AR-CALLBACK-123<\/td>/);
 });

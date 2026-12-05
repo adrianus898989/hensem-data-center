@@ -22,6 +22,8 @@
 
 仅发送示例中的字段。不要传源响应、备注全文、会员名、会员 ID、收款人、银行卡、银行账号、钱包地址、手机号、电子邮箱、登录凭据或支付请求原文。三方和渠道保留合法业务标签原样，例如 `Arb-UPI`。含个人收款资料、长数字或联系方式的标签不展示。操作人仅使用非敏感员工业务代号。状态、失败原因只传可归类的业务结果；未经核实的自由文本不上传。失败原因支持受控代码 `INSUFFICIENT_BALANCE, CHANNEL_UNAVAILABLE, CHANNEL_LIMIT, TIMEOUT, PROVIDER_REJECTED, DUPLICATE_ORDER, RISK_REJECTED, INVALID_PAYMENT_DETAILS, PAYMENT_FAILED, CALLBACK_FAILED, CANCELLED, SYSTEM_ERROR, OTHER` 及服务端白名单中对应常用业务短语，不携带原因原文中的身份与收款信息。未知原因可用 `OTHER` 或 null，不能把未知解释成成功。
 
+旧 AR 的「三方记录」若能核实该次代付的终态回调报告出款失败，可在 `failure_reason` 单独发送「三方回调出款失败」。接收端仅在原生 AR 凭证对应的 `source=AR`、该次 `status=failed` 且短语完全匹配时保留。该短语描述三方报告的出款结果，原有 `CALLBACK_FAILED` 继续使用原口径。源站可核实的三方订单号单独填写 `third_party_order_no`，缺号传 `null`。接收端不从自由备注或附带单号的整段原文提取字段。
+
 ## 当日封账
 
 ```json

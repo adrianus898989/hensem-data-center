@@ -176,6 +176,38 @@ test('raw private fields are rejected, unstructured reasons and personal text ar
   assert.deepEqual(await rows('select a.amount::int as amount, a.failure_reason, a.operator_name,o.amount as parent_amount from private.payout_attempts a join private.payout_attempt_orders o using(run_id,order_id) where run_id=$1',[s.run_id]),[{amount:0,failure_reason:null,operator_name:null,parent_amount:null}]);
 });
 
+test('only authenticated AR failures retain the exact callback payout result, independently of third-party order numbers', async () => {
+  const phrase = '三方回调出款失败';
+  const thirdPartyOrder = 'TEST-THIRD-123';
+  for (const source of ['AR', 'NEWAR', 'YASH']) {
+    const s = scope(source, '2024-12-28');
+    const items = [
+      {status: 'failed', reason: phrase, number: thirdPartyOrder, expected: source === 'AR' ? phrase : null},
+      {status: 'failed', reason: phrase, expected: source === 'AR' ? phrase : null},
+      {status: 'success', reason: phrase, expected: null},
+      {status: 'pending', reason: phrase, expected: null},
+      {status: 'other', reason: phrase, expected: null},
+      {status: 'failed', reason: phrase + '，三方订单号：TEST-LEAK-999', expected: null},
+      {status: 'failed', reason: phrase + ' ', number: thirdPartyOrder, expected: null},
+      {status: 'failed', reason: 'CALLBACK_FAILED', expected: 'CALLBACK_FAILED'},
+      {status: 'failed', reason: '回调失败', expected: '回调失败'},
+    ];
+    const attempts = items.map((item, i) => ({
+      ...attempt('callback', i, item.status, 'ExamplePay'),
+      failure_reason: item.reason,
+      ...(item.number ? {third_party_order_no: item.number} : {}),
+    }));
+    const payload = batch(s, [order(s, 'callback', items.length)], attempts);
+    assert.equal((await send(payload)).attempt_count, items.length);
+    assert.equal((await send(payload)).status, 'unchanged');
+    const stored = await rows(`select status, failure_reason, third_party_order_no
+      from private.payout_attempts where run_id=$1 order by attempt_id`, [s.run_id]);
+    assert.deepEqual(stored, items.map(item => ({
+      status: item.status, failure_reason: item.expected, third_party_order_no: item.number ?? null,
+    })), source);
+  }
+});
+
 test('failed child-parent or immutable-field validation rolls back the whole transaction',async()=>{
   const s=scope('NEWAR','2025-01-10');
   const o=order(s,'x',1), a=attempt('x',1,'pending','ExamplePay');
