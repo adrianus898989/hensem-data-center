@@ -67,6 +67,7 @@ before(async () => {
         return current_setting('fixture.catalog')::jsonb; end $$;`);
   await db.exec(file('migrations/20261203105419_payout_attempts_ingest_v1.sql'));
   await db.exec(file('admin-live-provider-aliases.sql'));
+  await db.exec(file('operations/payout-attempt-source-evidence.sql'));
   await db.exec(file('operations/payout-attempt-failures-read.sql'));
   // A complete version, one later unfinished replacement, an older retired head.
   await run(101,'NEWAR','MAANWIN','INR',true,'01:01',1,5);
@@ -442,5 +443,96 @@ test('rolling upgrade keeps an existing partial baseline visible until the new r
     assert.equal(receiving.coverage.receivingDays,1); assert.equal(receiving.coverage.servedThrough,null);
     assert.deepEqual(receiving.providers,[]); assert.deepEqual(receiving.rows,[]); assert.equal(receiving.verifiedZero,false);
     await rejectIsolated(()=>read({...scope,operation:'attempts',runId:uuid(111),orderId:'old-1'}),{code:'42501'});
+  } finally {await db.exec('rollback');}
+});
+
+test('verified source messages require an exact single-attempt anchor, survive equivalent revisions and never become callback reasons',async()=>{
+  const orderId='source-proof-order',attemptId='source-proof-attempt',provider='Arb-UPI',channel='10444';
+  const scope={platformId:uuid(2),currency:'INR'};
+  const failures=()=>read({...scope,operation:'failures',provider,orderId});
+  const trace=runNo=>read({...scope,operation:'attempts',runId:uuid(runNo),orderId});
+  const write=async (runNo,patch={})=>{
+    const entry={anchor_run_id:uuid(runNo),source:'NEWAR',country_code:'IN',platform:'MAANWIN',
+      local_date:'2026-12-01',currency:'INR',order_id:orderId,applied_at:'2026-12-01T17:00:00Z',order_amount:100,
+      attempt_id:attemptId,status_at:'2026-12-01T17:02:00Z',source_status:'S1',provider,channel,
+      provider_detail_message:'artificial cancel',parent_backend_note:'没有可用出款通道',...patch};
+    const fields=Object.keys(entry);
+    return db.query('insert into private.payout_attempt_source_evidence ('+fields.join(',')+') values ('+
+      fields.map((_,i)=>'$'+(i+1)).join(',')+')',Object.values(entry));
+  };
+  const snapshot=async(runNo,clock)=>{
+    await run(runNo,'NEWAR','MAANWIN','INR',false,clock,null,null);
+    await order(runNo,orderId,100,1); await attempt(runNo,orderId,attemptId,provider,'failed',null,channel);
+    await order(runNo,'different-order',100,1); await attempt(runNo,'different-order',attemptId,provider,'failed',null,channel);
+    await db.query('update private.payout_attempts set failure_reason=null where run_id=$1',[uuid(runNo)]);
+  };
+  await db.exec('begin; reset role');
+  try {
+    await db.exec(file('migrations/20261203112627_payout_attempt_partial_publication.sql'));
+    await db.exec("update private.payout_attempt_runs set report_visible=false,superseded=true where platform='MAANWIN'");
+    await snapshot(411,'09:00');
+    await db.query('update private.payout_attempt_runs set report_visible=true where id=$1',[uuid(411)]);
+
+    for(const mismatch of [{source:'AR'},{country_code:'VN'},{platform:'Another'},{currency:'VND'},
+      {local_date:'2026-12-02'},{order_id:'absent'},{applied_at:'2026-12-01T17:00:00.001Z'},{order_amount:101},
+      {attempt_id:'other'},{status_at:'2026-12-01T17:02:00.001Z'},{source_status:'different'},
+      {provider:'ARb-UPI'},{channel:'other'},{provider_detail_message:'unreviewed text'},
+      {parent_backend_note:'unreviewed note'},{provider_detail_message:null,parent_backend_note:null}])
+      await rejectIsolated(()=>write(411,mismatch),{code:'23514'});
+    await write(411);
+    await rejectIsolated(()=>write(411),{code:'23505'});
+    await rejectIsolated(()=>db.exec("update private.payout_attempt_source_evidence set parent_backend_note=null"),{code:'23514'});
+
+    await db.exec('set role authenticated');await asRole('assigned');
+    const first=await failures(); assert.deepEqual([first.total,first.withReason],[1,0]);
+    assert.deepEqual([first.rows[0].failureReason,first.rows[0].providerDetailMessage],[null,'artificial cancel']);
+    assert(!Object.hasOwn(first.rows[0],'parentBackendNote'));
+    const timeline=await trace(411);
+    assert.equal(timeline.parentBackendNote,'没有可用出款通道');
+    assert.deepEqual([timeline.rows[0].failureReason,timeline.rows[0].providerDetailMessage],[null,'artificial cancel']);
+    const other=await read({...scope,operation:'attempts',runId:uuid(411),orderId:'different-order'});
+    assert(!Object.hasOwn(other,'parentBackendNote'));assert(!Object.hasOwn(other.rows[0],'providerDetailMessage'));
+    await asRole('assigned',[page+'.view',page+'.query']);
+    await rejectIsolated(failures,{code:'42501'}); await rejectIsolated(()=>trace(411),{code:'42501'});
+    for(const role of ['anon','authenticated','service_role']){
+      await db.exec('reset role;set role '+role);
+      await rejectIsolated(()=>db.exec('select * from private.payout_attempt_source_evidence'),{code:'42501'});
+      await rejectIsolated(()=>db.exec('select * from private.payout_attempt_matched_source_evidence'),{code:'42501'});
+      await rejectIsolated(()=>write(411),{code:'42501'});
+    }
+    await db.exec('reset role');
+    await snapshot(412,'09:05');
+    await rejectIsolated(()=>write(412,{order_id:'different-order'}),{code:'23514'});
+    await db.query('update private.payout_attempt_runs set report_visible=false,superseded=true where id=$1',[uuid(411)]);
+    await db.query('delete from private.payout_attempt_orders where run_id=$1',[uuid(411)]);
+    await db.query('update private.payout_attempt_runs set report_visible=true where id=$1',[uuid(412)]);
+    await rejectIsolated(()=>write(411,{order_id:'different-order'}),{code:'23514'});
+    await db.exec('set role authenticated');await asRole('assigned');
+    assert.equal((await trace(412)).parentBackendNote,timeline.parentBackendNote);
+    assert.equal((await failures()).rows[0].providerDetailMessage,'artificial cancel');
+    await rejectIsolated(()=>trace(411),{code:'42501'});
+    await setting('catalog',{platforms:[allSites[4]]});
+    await rejectIsolated(failures,{code:'42501'}); await rejectIsolated(()=>trace(412),{code:'42501'});
+    await asRole('assigned');await db.exec('reset role');
+    for(const change of [
+      "update private.payout_attempts set source_status='different'", "update private.payout_attempts set status='success'",
+      "update private.payout_attempts set status_at=status_at+interval '1 millisecond'",
+      "update private.payout_attempts set provider='other'", "update private.payout_attempts set channel=null",
+      "update private.payout_attempt_orders set expected_attempt_count=null",
+      "update private.payout_attempt_orders set amount=null", "update private.payout_attempt_orders set applied_at=applied_at+interval '1 millisecond'"
+    ]){
+      await db.exec('savepoint changed_attempt');
+      await db.query(change+' where run_id=$1 and order_id=$2',[uuid(412),orderId]);
+      await db.exec('set role authenticated');
+      const changed=await trace(412);
+      assert(!Object.hasOwn(changed,'parentBackendNote'),change);
+      assert(!Object.hasOwn(changed.rows[0],'providerDetailMessage'),change);
+      await db.exec('rollback to changed_attempt;release changed_attempt');
+    }
+    await attempt(412,orderId,'second-attempt',provider,'failed',null,channel);
+    await db.exec('set role authenticated');
+    const multiple=await trace(412);
+    assert.equal(multiple.rows.length,2);assert(!Object.hasOwn(multiple,'parentBackendNote'));
+    assert(multiple.rows.every(r=>!Object.hasOwn(r,'providerDetailMessage')));
   } finally {await db.exec('rollback');}
 });

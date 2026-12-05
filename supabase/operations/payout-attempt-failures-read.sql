@@ -1,4 +1,4 @@
--- Install after the attempt intake tables and dashboard permission catalog.
+-- Install after the attempt intake tables, payout-attempt-source-evidence.sql and dashboard permission catalog.
 begin;
 
 -- Keep a channel-only attribution distinct from a provider with the same name.
@@ -275,12 +275,15 @@ begin
                'channel',a.channel,'subOrderNo',a.sub_order_no,'thirdPartyOrderNo',a.third_party_order_no,
                'status',a.status,'sourceStatus',a.source_status,'operator',a.operator_name,
                'submittedAt',a.submitted_at,'statusAt',a.status_at,'amount',a.amount::text,
-               'failureReason',nullif(btrim(a.failure_reason),'')) as row_data
+               'failureReason',nullif(btrim(a.failure_reason),''))
+               ||jsonb_strip_nulls(jsonb_build_object('providerDetailMessage',e.provider_detail_message)) as row_data
       from page p
       join jsonb_to_recordset(heads) as h(run_id uuid,platform_id uuid,platform text,country text,
            currency text,local_date date,timezone text,source text) on h.run_id=p.run_id
       join private.payout_attempt_orders o on (o.run_id,o.order_id)=(p.run_id,p.order_id)
       join private.payout_attempts a on (a.run_id,a.order_id,a.attempt_id)=(p.run_id,p.order_id,p.attempt_id)
+      left join private.payout_attempt_matched_source_evidence e
+        on (e.run_id,e.order_id,e.attempt_id)=(a.run_id,a.order_id,a.attempt_id)
     )
     select jsonb_build_object('coverage',coverage,'total',t.total,'failedOrders',t.failed_orders,
       'withReason',t.with_reason,'hasMore',t.total>page_offset::bigint+page_limit,
@@ -328,10 +331,15 @@ begin
         'status',a.status,'sourceStatus',a.source_status,'operator',a.operator_name,
         'submittedAt',a.submitted_at,'statusAt',a.status_at,'amount',a.amount::text,
         'currency',a.currency,'failureReason',a.failure_reason)
+        ||jsonb_strip_nulls(jsonb_build_object('providerDetailMessage',e.provider_detail_message))
         order by a.submitted_at nulls last,a.status_at nulls last,a.attempt_id),'[]'::jsonb))
-      into result from page a;
+      into result from page a left join private.payout_attempt_matched_source_evidence e
+        on (e.run_id,e.order_id,e.attempt_id)=(a.run_id,a.order_id,a.attempt_id);
     select result || jsonb_build_object('source',r.source,'parentStateEvidence',case when r.source='NEWAR'
       then private.payout_attempt_parent_state(requested_run,requested_order) end)
+      ||jsonb_strip_nulls(jsonb_build_object('parentBackendNote',(
+        select e.parent_backend_note from private.payout_attempt_matched_source_evidence e
+        where e.run_id=requested_run and e.order_id=requested_order)))
       into result from private.payout_attempt_runs r where r.id=requested_run;
   end if;
   return result;
