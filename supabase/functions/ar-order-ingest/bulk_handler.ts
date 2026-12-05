@@ -1,4 +1,5 @@
 import { createAROrderHandler, validateAROrderPayload, dualMoneyAck } from './base_handler.ts';
+import { observeWithdrawTimes } from './withdraw_time_observation.ts';
 
 export const BULK_LIMITS = Object.freeze({bytes: 900 * 1024, rows: 2000, batches: 160,
   concurrency: 2, deadlineMs: 90000, legacyBytes: 1024 * 1024});
@@ -124,6 +125,11 @@ export function createBulkAROrderHandler(env:Record<string,string|undefined>, tr
     const stopped=()=>{const current=clock();return controller.signal.aborted || !Number.isFinite(current) || current>=deadline;};
     try {
       const {value,raw}=await boundedBody(request,controller.signal);
+      if(object(value) && value.action==='observe_withdraw_times'){
+        const reply=await raceAbort(observeWithdrawTimes(value,request.headers.get('X-AR-Key')!,
+          env.SUPABASE_URL!,env.SUPABASE_SERVICE_ROLE_KEY!,transport,now(),controller.signal),controller.signal);
+        return send(reply.status,reply.body);
+      }
       if(!object(value)||value.action!=='ingest_many') {
         // Original single-scope contract and full original 1 MiB limit survive.
         return await raceAbort(legacy(new Request(request.url,{method:'POST',headers:request.headers,
