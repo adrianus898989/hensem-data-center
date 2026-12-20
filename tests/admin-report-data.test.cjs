@@ -214,6 +214,20 @@ test('Panghu selectors show all 31 authorized seeds before a slow report catalog
  resolve({rows:names.map(name=>feed({name,rawPlatform:name}))});await task;assert.deepEqual(plain(f.page.catalog().map(p=>p.id)),ids);assert.equal(f.page.catalog().length,31);assert(f.page.catalog().every(p=>p.feeds.length===1));const request=f.calls.find(q=>q.action==='reportSummary');assert.equal(request.feeds.length,31);assert(request.feeds.every(q=>q.country==='胖虎巴西'));
 });
 
+test('Panghu Brazil keeps authorized 5T555 and 5V555 as distinct report targets',async()=>{
+ const names=['5T555','5V555'];
+ const withdrawCatalog=names.map(name=>({id:'withdraw:'+name,name,country:'巴西',scopeGroup:'BR_PANGHU',source:'withdraw',currency:'BRL',timezone:'America/Sao_Paulo'}));
+ const f=fixture({withdrawCatalog,feeds:names.map(name=>feed({name,rawPlatform:name,system:'PANDA'}))});
+ const selection={country:'巴西',teams:['胖虎'],direction:'withdraw',from:scope.from,to:scope.to};
+ const initial=f.page.selected(selection);
+ assert.deepEqual(plain(initial.map(p=>p.name)).sort(),names);
+ assert.equal(new Set(initial.map(p=>p.id)).size,2);
+ await f.page.load(selection);
+ const request=f.calls.find(q=>q.action==='reportSummary');
+ assert.deepEqual(request.feeds.map(q=>q.platform).sort(),names);
+ assert(request.feeds.every(q=>q.country==='胖虎巴西'&&q.system==='PANDA'));
+});
+
 test('a first catalog failure preserves authorized seeds and never claims their report data was loaded',async()=>{
  const f=fixture({withdrawCatalog:[{name:'BET6867',country:'胖虎巴西',team:'胖虎',scopeGroup:'BR_PANGHU'}],onCatalog:()=>{throw Error('catalog unavailable')}});await f.page.load({country:'巴西',teams:['胖虎'],...scope,country:'巴西'});assert.equal(f.page.catalog()[0].team,'胖虎');assert.equal(f.page.catalog()[0].country,'巴西');assert.equal(f.page.catalog()[0].feeds.length,0);assert.equal(f.page.state.catalogLoaded,false);assert.match(f.page.render({page:'overview'}),/日报读取未完成/);assert.equal(f.calls.filter(q=>q.action==='reportSummary').length,0);
 });

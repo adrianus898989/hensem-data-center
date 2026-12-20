@@ -84,14 +84,14 @@ test("case insensitive matching preserves platform punctuation", async () => {
     async () => assert.equal((await getAutoWithdrawReasons(session, { ...target, platform: "Shree.Win" })).platform, "SHREE.WIN"));
 });
 test("Panda source uses configured output labels only, with country isolation", () => {
-  for (const name of ["776F", "SSS55", "PLAYER BR", "FF555", "5V555", "27FF", "222O"])
+  for (const name of ["776F", "SSS55", "PLAYER BR", "FF555", "5V555", "5T555", "27FF", "222O"])
     assert.deepEqual(reasonSourceTarget("BR", name.toLowerCase()), { source: "PANDA", platform: name });
   assert.deepEqual(reasonSourceTarget("PH", "ph19"), { source: "PANDA", platform: "PH19" });
-  for (const [country, name] of [["IN", "776F"], ["PH", "SSS55"], ["BR", "PH19"], ["BR", "POPOTHER"], ["BR", "PLAYERBR"], ["BR", "776F2"]])
+  for (const [country, name] of [["IN", "776F"], ["IN", "5T555"], ["PH", "SSS55"], ["BR", "PH19"], ["BR", "POPOTHER"], ["BR", "PLAYERBR"], ["BR", "776F2"], ["BR", "5T5552"]])
     assert.deepEqual(reasonSourceTarget(country, name), { source: "AR", platform: name });
 });
 test("Panda Brazil, Fat Tiger Brazil and PH19 query only their own snapshots", async () => {
-  for (const [country, code, platform] of [["巴西", "BR", "SSS55"], ["胖虎巴西", "BR", "776F"], ["菲律宾", "PH", "PH19"]]) {
+  for (const [country, code, platform] of [["巴西", "BR", "SSS55"], ["胖虎巴西", "BR", "776F"], ["胖虎巴西", "BR", "5T555"], ["胖虎巴西", "BR", "5V555"], ["菲律宾", "PH", "PH19"]]) {
     const data = { ...fixture(), source_system: "PANDA", country_code: code, platform };
     await withApi(({ url }) => {
       assert.equal(url.searchParams.get("source_system"), "eq.PANDA");

@@ -67,6 +67,7 @@ function mapCountryGroup(country: unknown, platform: unknown): string {
 
   if (p === "DHANI.WIN" && (c === "IN" || c === "印度" || !c)) return "印度";
   if (p === "POPZAR" && (c === "PK" || c === "巴基斯坦" || !c)) return "巴基斯坦";
+  if (p.toUpperCase() === "5T555" && ["BR", "巴西", "胖虎巴西"].includes(c.toUpperCase())) return "胖虎巴西";
 
   if (PANGHU_BRAZIL_PLATFORMS.has(p.toUpperCase())) return "胖虎巴西";
   if (c === "哥伦比亚" || c === "墨西哥" || c === "智利") return "南美";

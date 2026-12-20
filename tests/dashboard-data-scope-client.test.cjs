@@ -27,6 +27,22 @@ test('scope only permits confirmed Panghu Brazil and preserves legacy all/owner'
   assert.equal(scope.effectiveDashboardDataScope({...owner,data_scope:panghu}).mode,'all');
   assert.equal(scope.dashboardScopeAllows(scope.effectiveDashboardDataScope({...viewer,active:false}),'BR','776F'),false);
 });
+test('Dashboard and Edge group 5T555 with 5V555 without sharing platform access',()=>{
+  for(const api of [scope,loadTs(path.join(root,'supabase/functions/dashboard-api/lib/dashboardDataScope.ts'))]){
+    const ordinary={mode:'selected',countries:['BR']};
+    const only5V={...panghu,platforms:[{country:'BR_PANGHU',platform:'5V555'}]};
+    for(const name of ['5t555','5V555','5C555']){
+      assert.equal(api.dashboardScopeAllows(panghu,'BR',name),true);
+      assert.equal(api.dashboardScopeAllows(ordinary,'巴西',name),false);
+      assert.equal(api.dashboardScopeAllows(only5V,'BR',name),name==='5V555');
+    }
+    for(const name of ['5T555-extra','5T-555','SSS55','POPCRA']){
+      assert.equal(api.dashboardScopeAllows(ordinary,'BR',name),true);
+      assert.equal(api.dashboardScopeAllows(panghu,'BR',name),false);
+    }
+    assert.equal(api.dashboardDataGroup('IN','5T555'),'IN');
+  }
+});
 test('malformed explicit scopes never expand; names/codes and NPG mapping are stable',()=>{
   for(const data of [false,{},[],{mode:'all',countries:['BR']},{mode:'selected',countries:['unknown']}])assert.deepEqual(scope.normalizeDashboardDataScope(data),{mode:'selected',countries:[]});
   assert.equal(scope.dashboardDataGroup('南美','NPG-CHILE'),'CL');assert.equal(scope.dashboardDataGroup('南美','VG'),'SA');
