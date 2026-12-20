@@ -1,11 +1,11 @@
 // Display grouping only. Never use this to change collector country codes,
 // credentials, source identifiers, or the identity of a stored record.
-// The Panda registry has 29 Panghu Brazil platforms; 5C555 is the existing
-// non-Panda exception. Ordinary Brazil's three POP platforms are explicit so
+// 5C555 is a Baifu platform in the same display group as Panghu Panda.
+// Ordinary Brazil's three POP platforms are explicit so
 // previously cached, incorrectly grouped rows can also be displayed correctly.
 const PANGHU_BRAZIL_PLATFORMS = new Set([
   "VIP345", "KKVIP", "KK345", "FF555", "TPTP", "AA45", "F75", "25RR",
-  "8599BET", "9596BET", "8566BET", "5V555", "58EE", "27FF", "222O",
+  "8599BET", "9596BET", "8566BET", "5V555", "5T555", "58EE", "27FF", "222O",
   "32QQ", "67VIP", "222VIP", "345F", "234T", "888HH", "BET5697",
   "96F", "45FF", "76PP", "56L", "559K", "2V222", "776F", "5C555"
 ]);
