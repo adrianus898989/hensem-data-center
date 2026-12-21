@@ -6,6 +6,32 @@
  const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&Number.isFinite(Date.parse(d))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
  function dates(from,to){if(!validDate(from)||!validDate(to)||to<from||Date.parse(to)-Date.parse(from)>92*86400000)throw Error('采集核对日期无效');const out=[];for(let d=Date.parse(from);d<=Date.parse(to);d+=86400000)out.push(new Date(d).toISOString().slice(0,10));return out;}
  function today(at,zone){if(typeof zone!=='string'||!zone.trim())return '';try{return new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(at));}catch{return '';}}
+ // Presentation only. Never infer missing orders by subtracting totals, and
+ // never use a diagnostic to promote a day or an aggregate to complete.
+ function pandaEvidence(r,direction){
+  const scope=direction==='withdraw'?'已审核提现列表':'充值订单';
+  const count=n=>Number.isSafeInteger(n)&&n>0?n:0;
+  const unknown={text:scope+' · 无法核验',missing:0,late:0};
+  if(!r||r.direction!==direction||r.coverageScope!==(direction==='withdraw'?'reviewed_withdrawal_list_only':'deposit_orders')||r.timeBasis!=='created_at')return unknown;
+  if(r.verificationBudgetExceeded===true)return {...unknown,text:scope+' · 超出单次核验上限，请缩短时间范围',overLimit:true};
+  const missing=count(r.missingOrderCount),late=count(r.lateOrderCount),extra=count(r.unmatchedOrderCount);
+  const gap=r.receiptGap===true,mismatch=r.receiptMismatch===true;
+  const notes=[];
+  if(missing)notes.push('有回执，缺单 '+missing+' 笔');
+  if(late)notes.push('迟到已补 '+late+' 笔');
+  if(gap)notes.push('部分或全部时段缺回执');
+  if(mismatch)notes.push('回执与订单核对不符');
+  if(extra)notes.push('另有 '+extra+' 笔无法核验来源');
+  if(r.complete===true)notes.push(r.zeroConfirmed===true?'已核验零笔':'创建时段已核验');
+  else if(!missing&&!gap&&!mismatch&&!extra)notes.push('完整性无法核验');
+  return {text:scope+' · '+notes.join('，'),missing,late,gap,mismatch,extra};
+ }
+ function pandaDay(row,feed){
+  if(feed?.dataset!=='orders'||feed.system!=='panda'||!row.date||row.expected===false||row.evidence==='day_not_verified')return null;
+  const windows=row.sourceWindowCoverage;
+  const r=Array.isArray(windows)&&windows.length===1?windows[0]:null;
+  return pandaEvidence(r?.complete===row.complete&&r?.zeroConfirmed===row.zeroConfirmed?r:null,feed.direction);
+ }
  function validate(result,feeds,from,to){
   if(result?.version!==1||result.complete!==true||result.startAt!==from||result.endAt!==to||!Array.isArray(result.feedIds)||result.feedIds.length!==feeds.length||new Set(result.feedIds).size!==feeds.length||!feeds.every(f=>result.feedIds.includes(f.id))||!Array.isArray(result.rows)||!Number.isFinite(Date.parse(result.checkedAt)))throw Error('采集核对响应不完整');
   const grouped=new Map(feeds.map(f=>[f.id,[]]));
@@ -23,7 +49,7 @@
    // Success-date rows are not creation-date intake, including older responses
    // that incorrectly marked the presence of success records as received.
    if(row.evidence==='only_success_day_records_received')row={...row,status:'not_received',received:false,complete:false,zeroConfirmed:false};
-   return {...row,dataset:feed?.dataset||'orders',direction:feed?.direction||'',notes:row.message||messages[row.evidence]||(row.evidence==='day_not_verified'?'当日或未来日期尚无完整日核对结果':'采集完整性待核验')};
+   return {...row,dataset:feed?.dataset||'orders',direction:feed?.direction||'',notes:pandaDay(row,feed)?.text||row.message||messages[row.evidence]||(row.evidence==='day_not_verified'?'当日或未来日期尚无完整日核对结果':'采集完整性待核验')};
   });
   const beforeLaunch=days.length>0&&days.every(d=>d.status==='not_expected'&&d.expected===false&&d.evidence==='before_verified_launch'&&d.received===false&&d.complete===false&&d.zeroConfirmed!==true);
   const expected=days.filter(d=>d.status!=='not_expected'),missing=expected.filter(d=>['not_received','not_started'].includes(d.status)||['partial','failed'].includes(d.status)&&!d.received&&!d.zeroConfirmed);
@@ -78,5 +104,5 @@
   }
   return {load,cancel,clearCache};
  }
- root.HensemProviderIntake={create,validate,summarize};
+ root.HensemProviderIntake={create,validate,summarize,pandaEvidence,pandaDay};
 })(typeof window!=='undefined'?window:globalThis);

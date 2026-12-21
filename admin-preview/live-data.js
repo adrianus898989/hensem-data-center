@@ -482,12 +482,28 @@
   return {platforms,results,complete};
  }
  function pandaAggregateBlocked(){const coverage=pandaCurrentCoverage();return pandaAggregatePage()&&coverage.platforms.length>0&&!coverage.complete;}
- function pandaAggregateBlockedView(){return '<div class="live-status live-error" data-panda-aggregate-blocked role="status"><strong>所选窗口完整性尚未确认</strong><p>暂不显示汇总、图表或分析明细，未确认数据不按 0 计算。可在订单列表查看已入库明细；混合选择时，可取消未完成平台后重新查询。</p><button type="button" class="btn" onclick="liveQuery(true)">重新核验</button></div>';}
+ function pandaAggregateBlockedView(){return '<div class="live-status live-error" data-panda-aggregate-blocked role="status"><strong>所选窗口完整性尚未确认</strong><p>暂不显示汇总、图表或分析明细，未确认数据不按 0 计算。可在订单列表核对所选时段的回执与已入库明细，在平台数据接入查看逐日缺单；混合选择时，可取消未完成平台后重新查询。</p><button type="button" class="btn" onclick="liveQuery(true)">重新核验</button></div>';}
  function pandaSourceNotice(){
   if(L.dirty||L.loading||!L.pageQueried)return '';
   const {platforms,results,complete}=pandaCurrentCoverage();if(!platforms.length)return '';
   const prefixes=complete?platforms.map(p=>({platform:p,coverage:results.get(p.id)?.pandaCoverage})).filter(x=>x.coverage?.reason==='verified_created_prefix_only'):[];
-  const notes=complete||state.page==='orders'?platforms.flatMap(p=>(results.get(p.id)?.summary||[]).map(r=>(r.direction==='withdraw'?'已审核提现':'充值')+'创建单当前成功 '+C(r.created_success_count??null)+' / '+C(r.all_count??null)+' 笔')):[];
+  const notes=complete||state.page==='orders'?platforms.flatMap(p=>(results.get(p.id)?.summary||[]).map(r=>(platforms.length>1?p.name+' · ':'')+(r.direction==='withdraw'?'已审核提现':'充值')+'创建单当前成功 '+C(r.created_success_count??null)+' / '+C(r.all_count??null)+' 笔')):[];
+  // Scope diagnostics to this request. Do not carry them across filters,
+  // directions, failed page reads or an older verified prefix.
+  if((state.page==='orders'?!L.detailBusy:complete&&pandaAggregatePage())&&!L.error&&window.HensemProviderIntake?.pandaEvidence){
+   for(const p of platforms){
+    const result=results.get(p.id),rows=result?.pandaCoverage?.directions;
+    if(!pandaCurrentWindowMatches(result,p)||!Array.isArray(rows))continue;
+    for(const direction of L.direction==='all'?['charge','withdraw']:[L.direction]){
+     const matches=rows.filter(r=>r?.direction===direction);
+     if(matches.length!==1)continue;
+     const r=matches[0];
+     if(Date.parse(r.startAt)!==Date.parse(result.startAt)||Date.parse(r.endAt)!==Date.parse(result.endAt))continue;
+     const check=window.HensemProviderIntake.pandaEvidence(r,direction);
+     if(state.page==='orders'||check.late)notes.push(p.name+' · '+check.text);
+    }
+   }
+  }
   const label=prefixes.length?'已核验至 '+prefixes.map(x=>E(x.platform.name)+' '+E(formatTime(x.coverage.dataCutoff,x.platform.timezone))).join('；')+'（不含，非全天）':complete?'所选创建窗口已完整采集':'完整性尚未确认';
   return '<div class="live-panel-note" data-panda-existing-source><strong>'+label+'</strong> · 熊猫原生订单明细 · 按平台当地时间。充值源完成时间仅逐笔展示，成功时间窗口尚未完整核验；提现仅包含已审核订单，不统计成功时间轴、时效或代付中存量。'+(notes.length?notes.map(E).join('；')+'。':'')+'旧日报快照独立展示，不与明细相加。</div>';
  }

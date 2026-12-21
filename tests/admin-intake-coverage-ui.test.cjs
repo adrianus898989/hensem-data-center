@@ -109,3 +109,30 @@ test('new coverage waits for old reads to drain and ignores stale results after 
  assert.equal(peak,2);assert.equal(h.page.state.coverageDirty,true);
  assert.equal(Object.keys(h.page.state.coverage).length,0);
 });
+
+test('Panda receipt evidence separates confirmed gaps, verified late rows and unknown coverage without extra requests',async()=>{
+ const f=feed(0,{dataset:'orders',system:'panda',direction:'withdraw',country:'巴西',timezone:'America/Sao_Paulo',defaultEnd:'2026-09-07'});
+ const observations=[
+  {missingOrderCount:2,lateOrderCount:1},
+  {complete:true,lateOrderCount:3},
+  {receiptGap:true},
+  {unmatchedOrderCount:4,receiptMismatch:true},
+  {verificationBudgetExceeded:true,missingOrderCount:999},
+  {direction:'charge',missingOrderCount:999},
+  {complete:true,zeroConfirmed:true},
+ ];
+ const h=fixture([f],q=>response(q,[f],(id,date)=>{
+  const detail={direction:'withdraw',coverageScope:'reviewed_withdrawal_list_only',timeBasis:'created_at',zeroConfirmed:false,complete:false,...observations[Number(date.slice(-2))-1]};
+  return day(id,date,detail.zeroConfirmed?'zero_complete':detail.complete?'complete':'received',{received:true,evidence:'panda_created_receipts',sourceWindowCoverage:[detail]});
+ }));
+ vm.runInContext(fs.readFileSync(path.join(__dirname,'../admin-preview/live-provider-intake.js'),'utf8'),h.c);
+ await h.page.load();await h.c.collectedCoverageQuery();
+ const html=h.page.render();
+ assert.match(html,/<td>已审核提现列表<\/td><td>7<\/td><td>7<\/td><td>2<\/td>/);
+ assert.match(html,/class="collected-missing" title="2026-09-01">09-01</);
+ for(const label of ['确认缺单 2 笔','迟到已补 4 笔','时段缺回执 1 天','回执不符 1 天','来源待核 4 笔','核验超限 1 天'])assert(html.includes(label),label);
+ h.c.collectedExpand('f0');const details=h.page.render();
+ for(const label of ['有回执，缺单 2 笔','迟到已补 3 笔，创建时段已核验','已审核提现列表 · 无法核验','另有 4 笔无法核验来源','超出单次核验上限','已核验零笔'])assert(details.includes(label),label);
+ assert.doesNotMatch(details,/999 笔|panda_created_receipts/);
+ assert.equal(h.calls.length,2);
+});

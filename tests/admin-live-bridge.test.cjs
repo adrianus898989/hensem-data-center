@@ -852,3 +852,15 @@ test('6ECLUB reference uses only authorized auto-withdraw query and validates bo
     assert.equal(client.calls.length,permission===null?1:0);ch.cleanup();
   }
 });
+
+test('Panda aggregate coverage denial points to receipt details only for the exact SQL signal',async()=>{
+ for(const [code,message,matched] of [
+  ['22023','PANDA_COVERAGE_INCOMPLETE',true],['22023','PANDA_COVERAGE_INCOMPLETE PRIVATE_EXTRA',false],['42703','PANDA_COVERAGE_INCOMPLETE',false]
+ ]){
+  const h=load({fetch:async()=>({ok:false,status:400,json:async()=>({code,message,details:'PRIVATE_VALUE'})})}),b=bridge(h);
+  h.send(b.event());await flush();
+  const reply=b.replies[0].data;
+  assert.equal(reply.error.includes('请到订单列表查看回执和缺单情况'),matched);
+  assert.doesNotMatch(JSON.stringify(reply),/PRIVATE_|PANDA_COVERAGE/);assert.equal(h.calls.length,1);b.cleanup();
+ }
+});

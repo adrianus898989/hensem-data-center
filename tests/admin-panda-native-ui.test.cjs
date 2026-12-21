@@ -158,3 +158,38 @@ for(const page of ['time','amount'])test('Verified sparse Panda '+page+' keeps m
 test('Verified sparse Panda matrix never fabricates zero success rates for absent cells',async()=>{
  const h=harness({platforms:[PANDA],page:'matrix'});await settle();scope(h);h.setHandler(q=>q.action==='aggregate'?completeResponse(q):{rows:[],total:0});await h.c.liveQuery(true);await settle();assert.doesNotMatch(h.html(),/data-panda-aggregate-blocked/);const cells=[...h.html().matchAll(/<(?:button|div) class="matrix-cell[^>]*>([\s\S]*?)<\/(?:button|div)>/g)].map(m=>m[1]);assert(cells.length>24);for(const cell of cells)assert.match(cell,/<span>—<\/span>$/);assert.doesNotMatch(h.html(),/<small>成功(?:笔数|金额)<\/small><b>0/);
 });
+
+test('Panda detail coverage is direction and time bound, including late repairs and reviewed-list gaps',async()=>{
+ const h=harness({platforms:[PANDA],page:'orders',extraModules:['live-provider-intake.js']});await settle();scope(h);
+ h.setHandler(q=>q.action==='details'?{platform:PANDA,startAt:q.startAt,endAt:q.endAt,total:1,rows:[detailRow()],
+  pandaCoverage:{complete:false,directions:[
+   {direction:'charge',timeBasis:'created_at',startAt:q.startAt,endAt:q.endAt,coverageScope:'deposit_orders',complete:true,lateOrderCount:2},
+   {direction:'withdraw',timeBasis:'created_at',startAt:q.startAt,endAt:q.endAt,coverageScope:'reviewed_withdrawal_list_only',complete:false,missingOrderCount:3,receiptGap:true}
+  ]}}:{rows:[],total:0});
+ await h.c.liveQuery();await settle();
+ assert.match(h.html(),/Synthetic Panda · 充值订单 · 迟到已补 2 笔/);
+ assert.match(h.html(),/Synthetic Panda · 已审核提现列表 · 有回执，缺单 3 笔，部分或全部时段缺回执/);
+ assert.match(h.html(),/完整性尚未确认/);
+ assert.doesNotMatch(h.html(),/所选创建窗口已完整采集/);
+ h.L.detail.pandaCoverage.directions[1].startAt='2026-09-21T03:00:00.000Z';
+ h.c.render();assert.doesNotMatch(h.html(),/缺单 3 笔/);
+ h.L.detailBusy=true;h.c.render();assert.doesNotMatch(h.html(),/迟到已补/);
+ assert.equal(h.calls.filter(q=>q.action==='details').length,1);
+ assert.equal(h.calls.filter(q=>q.action==='aggregate').length,0);
+});
+
+test('Panda multi-platform late receipts identify the matching platform and disappear on scope failure',async()=>{
+ const b={...PANDA,id:'88888888-8888-4888-8888-888888888888',name:'Synthetic Panda B'};
+ const h=harness({platforms:[PANDA,b],page:'time',extraModules:['live-provider-intake.js']});
+ await settle();scope(h);h.L.platform='all';h.L.multi.platform=[PANDA.id,b.id];
+ const startAt='2026-09-22T03:00:00.000Z',endAt='2026-09-23T03:00:00.000Z';
+ const covered=(p,n)=>({...result(p),startAt,endAt,pandaCoverage:{complete:true,directions:[
+  {direction:'charge',coverageScope:'deposit_orders',timeBasis:'created_at',startAt,endAt,complete:true,lateOrderCount:n},
+  {direction:'withdraw',coverageScope:'reviewed_withdrawal_list_only',timeBasis:'created_at',startAt,endAt,complete:true}
+ ]}});
+ show(h,covered(PANDA,1));h.L.queryPlatforms=[PANDA,b];h.L.results.push(covered(b,5));h.c.render();
+ assert.match(h.html(),/Synthetic Panda · 充值订单 · 迟到已补 1 笔/);
+ assert.match(h.html(),/Synthetic Panda B · 充值订单 · 迟到已补 5 笔/);
+ h.L.queryFailures=[{id:b.id,message:'Synthetic failure'}];h.c.render();
+ assert.doesNotMatch(h.html(),/迟到已补/);assert.match(h.html(),/data-panda-aggregate-blocked/);
+});
