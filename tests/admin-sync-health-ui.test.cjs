@@ -184,3 +184,11 @@ test('the deposit ticket read takes priority over a ready health probe until the
  h.L.pageQueried=true;h.L.initialReadComplete=true;assert(!health.ready());assert(cancelled.some(o=>o.preservePanel));
  held.resolve({rows:[],hasMore:false,sourceStatus:'captured'});await settle();assert(health.ready());
 });
+
+test('Panda unverified bell rows point to day evidence without starting a second read',async()=>{
+ const row={...issue('Synthetic','unverified'),source:'panda',direction:'withdraw',evidence:'unsupported_source'};
+ const h=setup(async()=>response([row]));h.setReady(true);h.api.schedule('scope');await h.run();h.api.open();
+ assert.match(h.html(),/已审核提现列表（创建日）/);
+ assert.match(h.html(),/请到「平台数据接入」查看逐日回执与缺单情况/);
+ assert.equal(h.calls.length,1);
+});

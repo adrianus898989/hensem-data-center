@@ -167,3 +167,15 @@ test('verified pre-launch days remain visible without becoming missing or receiv
 test('DUOLI source-day evidence is readable and never claims full-day collection',()=>{
  for(const [evidence,explanation]of [['duoli_updated_stream_only',/提现仅收到更新时间流，创建日完整性未确认/],['duoli_created_windows_status_unverified',/充值已收到实时创建订单，源状态覆盖尚未核验/]]){const result=api.summarize({...p,source:'duoli'},feed,[day({status:'partial',evidence})],from,to);assert.equal(result.complete,false);assert.match(result.message,explanation);}
 });
+
+test('Panda provider intake preserves receipt diagnostics without confusing missing orders with empty days',()=>{
+ const source={...p,source:'panda'},f={...feed,system:'panda',timezone:'America/Sao_Paulo'};
+ const item=detail=>day({status:detail.zeroConfirmed?'zero_complete':'received',complete:!!detail.zeroConfirmed,zeroConfirmed:!!detail.zeroConfirmed,
+  evidence:'panda_created_receipts_incomplete',sourceWindowCoverage:[{direction:'charge',timeBasis:'created_at',coverageScope:'deposit_orders',complete:!!detail.zeroConfirmed,zeroConfirmed:!!detail.zeroConfirmed,...detail}]});
+ const received=api.summarize(source,f,[item({missingOrderCount:1,lateOrderCount:6})],from,to);
+ assert.equal(received.received,true);assert.equal(received.complete,false);
+ assert.match(received.days[0].notes,/充值订单 · 有回执，缺单 1 笔，迟到已补 6 笔/);
+ const zero=item({zeroConfirmed:true});assert.doesNotThrow(()=>api.validate(response([zero]),[f],from,to));
+ assert.match(api.summarize(source,f,[zero],from,to).days[0].notes,/已核验零笔/);
+ assert.doesNotMatch(api.summarize(p,feed,[item({missingOrderCount:7})],from,to).days[0].notes,/缺单/);
+});
