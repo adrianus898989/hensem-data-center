@@ -27,6 +27,8 @@
   const rejectionSourceNote=(value,row={})=>{if(row.rejectionNoteState==='withheld'){const labels={remark:'主备注',front:'前台备注',back:'后台备注'},sources=(row.hiddenNoteSources||[]).map(key=>labels[key]).filter(Boolean);return sourceNote(null,'（'+(sources.length?sources.join('、'):'源业务备注')+'已隐藏，驳回备注待核对）','备注来源状态','',true)}if(row.rejectionNoteState==='missing')return sourceNote(null,'（未采集到明确驳回备注）','备注来源状态','',true);if(row.rejectionNoteState==='empty')return sourceNote(null,'（源备注为空）','备注来源状态','',true);return sourceNote(value,'（源备注为空）','驳回原文','',true)};
   const sourceNoteStates=row=>{if(!row.sourceNoteStates)return '';const labels={remark:'主备注',front:'前台备注',back:'后台备注'},hidden=new Set(row.hiddenNoteSources||[]);return '<small class="cell-sub">'+Object.entries(labels).map(([key,label])=>{const state=row.sourceNoteStates[key],text=key==='front'&&row.verifiedRejectionNote?.sourceField==='frontRemark'&&row.verifiedRejectionNote?.verificationMethod==='manual_source_ui'?'已在源站核实':state==='empty'?'为空':hidden.has(key)?state==='redacted'?'部分已隐藏':'已隐藏':state==='template'?'已采集业务模板':'未取得可用文本';return E(label+'：'+text)}).join(' · ')+'</small>'};
   const reasonSemantics=new Map(),reasonCache=new Map();
+  const reasonReadBudget=90000,reasonPrepareBudget=60000;
+  const preparingReasonText='后台正在准备原因统计，完成后自动显示。';
   let reasonRead=null;
   function clearReasonCache(semanticScope){
    if(semanticScope===undefined){reasonCache.clear();return;}
@@ -560,7 +562,8 @@
    const duoli=d.sourceNoteFormat==='duoli_withdraw_source_notes_v1'||(S.data?.rows||[]).some(x=>duoliNotesRow(x)&&x.country===r.country&&rowPlatform(x)===r.platform),sanitized=d.reasonTextSanitized===true&&d.reasonTextFormat==='sanitized_label_v1',lg=d.sourceNoteFormat==='lg_business_notes_v1'||(S.data?.rows||[]).some(x=>x.sourceNoteFormat==='lg_business_notes_v1'&&x.country===r.country&&rowPlatform(x)===r.platform),game66=d.sourceNoteFormat==='game66_withdraw_notes_v1'||(S.data?.rows||[]).some(x=>x.sourceNoteFormat==='game66_withdraw_notes_v1'&&x.country===r.country&&rowPlatform(x)===r.platform),yash=!duoli&&!lg&&!game66&&(d.sourceNoteFormat==='yash_withdraw_notes_v1'||(S.data?.rows||[]).some(x=>x.sourceNotesAvailable===true&&x.country===r.country&&rowPlatform(x)===r.platform)),fullTextLabel=sanitized?'采集说明（已脱敏）':'完整原文',variantsLabel=sanitized?'采集说明分布':'全部原文';
    const tabs=duoli?[['blocking','提现来源备注'],['categories','驳回订单来源备注'],['operators','驳回操作人'],['orders','驳回订单']]:[...(!lg?[['blocking',game66?'自动出款备注':yash?'风控备注':'自动出款原因']]:[]),['categories',lg||game66?'驳回订单业务备注':yash?'驳回订单备注':'驳回原因占比'],['rejection',sanitized||yash||game66||lg?'采集说明分布':'原备注分布'],['operators','驳回操作人'],['orders','驳回订单']];
    const nav='<div class="withdraw-reason-tabs" role="tablist" aria-label="原因详情视图">'+tabs.map(([key,label])=>'<button role="tab" aria-selected="'+(r.kind===key||key==='blocking'&&blocking)+'" class="btn '+(r.kind===key||key==='blocking'&&blocking?'primary':'')+'" onclick="withdrawReasonKind(\''+key+'\')" '+((key==='orders'&&d.canViewOrders===false||key==='operators'&&d.canViewOperators===false)?'disabled':'')+'>'+label+'</button>').join('')+'</div>';
-   let body=S.reasonBusy?'<div class="live-status">正在读取 '+E(platformLabel(r))+(duoli?' 的来源备注…</div>':' 的原因…</div>'):S.reasonError?'<div class="live-status'+(S.reasonSelectionChanged?'':' live-error')+'">'+E(S.reasonError)+' <button class="link" onclick="'+(S.reasonSelectionChanged?'withdrawReasonReturnToList()':'withdrawReasonRetry()')+'">'+(S.reasonSelectionChanged?'返回原因列表':'重试')+'</button></div>':Object.prototype.hasOwnProperty.call(d,'publication')&&!publication?'<div class="live-status live-error">原因统计旧结果信息无效，请重试。</div>':!d.available?'<div class="live-empty">'+E(d.message||'暂无采集记录')+(d.latestSnapshotDate?'；最近原因快照：'+E(d.latestSnapshotDate):'')+'</div>':'';
+   const waiting=reasonRead?.preparing?preparingReasonText:'正在读取 '+E(platformLabel(r))+(duoli?' 的来源备注…':' 的原因…');
+   let body=S.reasonBusy?'<div class="live-status"><span role="status" id="withdraw-reason-wait">'+waiting+'</span> 本次查询最多等待 '+reasonReadBudget/1000+' 秒。 <button class="link" onclick="withdrawReasonCancel()">取消读取</button></div>':S.reasonError?'<div class="live-status'+(S.reasonSelectionChanged?'':' live-error')+'">'+E(S.reasonError)+' <button class="link" onclick="'+(S.reasonSelectionChanged?'withdrawReasonReturnToList()':'withdrawReasonRetry()')+'">'+(S.reasonSelectionChanged?'返回原因列表':'重试')+'</button></div>':Object.prototype.hasOwnProperty.call(d,'publication')&&!publication?'<div class="live-status live-error">原因统计旧结果信息无效，请重试。</div>':!d.available?'<div class="live-empty">'+E(d.message||'暂无采集记录')+(d.latestSnapshotDate?'；最近原因快照：'+E(d.latestSnapshotDate):'')+'</div>':'';
    if(!body&&duoli)body=duoliNotesBody(d,r);
    if(!body&&lg)body=lgNotesBody(d,r);
    if(!body&&game66)body=game66NotesBody(d,r);
@@ -600,7 +603,7 @@
     if(!rows.length)body+='<div class="live-empty">'+(blocking?'当前条件下没有人工处理记录。':'当前条件下没有驳回记录。')+'</div>';
     body+=pagebar(Number(d.total||0),S.reasonPage,S.reasonSize,true);
    }
-   if(publication)body='<div class="live-status'+(publication.refreshState==='failed'?' live-error':'')+'" role="status" data-withdraw-reason-publication="last-complete">上次完整统计 · '+(publication.refreshState==='failed'?'更新失败':'更新中')+' · '+(publication.updatedAt===null?'统计时间 '+E(publication.computedAt.replace('T',' ')):'数据时间 '+E(publication.updatedAt.replace('T',' ')))+' <button class="link" onclick="withdrawReasonRetry()">查看更新</button></div>'+body;
+   if(publication)body='<div class="live-status'+(publication.refreshState==='failed'?' live-error':'')+'" role="status" data-withdraw-reason-publication="last-complete">上次完整统计 · '+(publication.refreshState==='failed'?(publication.refreshError==='withdraw_reasons_payload_too_large'?'更新失败，原因统计超出大小限制':'更新失败'):'更新中')+' · '+(publication.updatedAt===null?'统计时间 '+E(publication.computedAt.replace('T',' ')):'数据时间 '+E(publication.updatedAt.replace('T',' ')))+' <button class="link" onclick="withdrawReasonRetry()">查看更新</button></div>'+body;
    return '<div class="withdraw-drawer-backdrop" onclick="if(event.target===this)withdrawReasonClose()" onkeydown="withdrawReasonKey(event)"><section id="withdraw-reasons" class="withdraw-drawer" role="dialog" aria-modal="true" aria-label="平台原因详情" tabindex="-1"><header class="withdraw-drawer-head"><div><span>'+E(identity({country:r.country,name:r.platform}).country)+' · '+E(platformLabel(r))+'</span><h2>'+(duoli?'来源备注':game66?(blocking?'自动出款备注':'驳回订单业务备注'):yash?(blocking?'风控备注':'驳回订单备注'):blocking?'自动出款原因':'驳回原因分析')+'</h2></div><label>当地日期<input aria-label="原因日期" type="date" value="'+E(r.date)+'" onchange="withdrawReasonDate(this.value)"></label><button class="btn" aria-label="关闭原因详情" onclick="withdrawReasonClose()">关闭 ✕</button></header>'+nav+'<div class="withdraw-drawer-body">'+body+'</div><footer class="withdraw-drawer-foot">'+(duoli?'仅展示已采集的 condition / remark；空、隐藏、未采集及旧版本分别保留，具体原因待核实。':game66?'展示 GAME66 源业务备注（已脱敏），不将业务备注归为确定驳回原因；完整性尚未确认。':yash?'展示源站订单备注与风控备注（已脱敏）；未采集、源空与已有内容分别保留，不据此判断自动或人工。':d.reasonAvailable===false?'当前采集数据未提供自动／人工标识及原因，不能推定为无原因。':blocking?'按已采集的转人工说明归类；未记录说明的单列。排除 system 和操作人未明，不限最终状态。':sanitized?'按当地申请日期展示已脱敏采集说明；未采到说明不代表源字段为空，具体原因待核对。':noteStates?'按申请日期归入当地日，与日报范围一致。显示已采集的脱敏业务文本；隐藏原文需在源平台核对，拦截说明不代作驳回备注。':'按申请日期归入当地日，与日报范围一致。保留完整原备注，由你核对驳回是否恰当。')+'</footer></section></div>'+(S.originalNote?originalNoteDialog():'');
   }
   function originalNoteDialog(){return '<div class="withdraw-original-backdrop" onclick="if(event.target===this)withdrawReasonOriginalClose()"><section class="withdraw-original-dialog" role="dialog" aria-modal="true" aria-label="'+E(S.originalNoteTitle)+'"><header><h2>'+E(S.originalNoteTitle)+'</h2><button class="btn" onclick="withdrawReasonOriginalClose()">关闭 ✕</button></header><pre>'+E(S.originalNote)+'</pre><div class="config-actions"><button class="btn primary" onclick="withdrawReasonOriginalClose()">知道了</button></div></section></div>'}
@@ -788,23 +791,37 @@
    if(data?.prepared?.contract!=='withdraw-reasons-blocking-v1')return '';
    if(data.prepared.status==='ready'&&data.available===true&&Array.isArray(data.rows)&&Number.isSafeInteger(data.total)&&data.total>=0)return '';
    if(data.prepared.status==='building'&&data.prepared.reason==='withdraw_reasons_preparing'&&data.available===false&&data.rows===null&&data.total===null&&data.summary===null)return 'building';
+   if(data.prepared.status==='failed'&&data.prepared.reason==='withdraw_reasons_payload_too_large')throw Error('原因统计超出大小限制，暂时无法显示。');
    throw Error('原因统计暂未准备完成，请稍后重试。');
   }
   async function readPreparedReason(job,query,cancelled){
    const read=()=>request(query,job.controller?{signal:job.controller.signal}:undefined);
-   let data=await Promise.race([read(),cancelled]);if(!currentReasonRead(job)||reasonPreparation(data)!=='building')return data;
-   const expired={},deadline=Date.now()+60000,deadlineReached=new Promise(resolve=>{job.deadlineTimer=root.setTimeout(()=>resolve(expired),60000);});
+   // Match the bridge's first-request budget. Preparation may shorten it, never restart it.
+   const expired={},timer=ms=>new Promise(resolve=>{job.deadlineTimer=root.setTimeout?.(()=>resolve(expired),ms);});
+   let deadline=Date.now()+reasonReadBudget,deadlineReached=timer(reasonReadBudget);
    try{
+    let data=await Promise.race([read(),cancelled,deadlineReached]);
+    if(!currentReasonRead(job))return null;
+    if(data===expired||Date.now()>=deadline){job.expired=true;throw Error('原因读取超时，请重试。');}
+    if(reasonPreparation(data)!=='building')return data;
+    const now=Date.now();
+    if(now+reasonPrepareBudget<deadline){
+     root.clearTimeout?.(job.deadlineTimer);
+     deadline=now+reasonPrepareBudget;deadlineReached=timer(reasonPrepareBudget);
+    }
+    job.preparing=true;
+    const status=document.getElementById('withdraw-reason-wait');
+    if(status)status.textContent=preparingReasonText;else renderReason();
     for(let attempt=1;attempt<40&&Date.now()<deadline;attempt++){
      const wait=new Promise(resolve=>{job.pollTimer=root.setTimeout(resolve,1500);});
      const wake=await Promise.race([wait,cancelled,deadlineReached]);root.clearTimeout(job.pollTimer);job.pollTimer=null;
-     if(!currentReasonRead(job))return null;if(wake===expired)break;
+     if(!currentReasonRead(job))return null;if(wake===expired||Date.now()>=deadline)break;
      data=await Promise.race([read(),cancelled,deadlineReached]);
-     if(!currentReasonRead(job))return null;if(data===expired)break;
+     if(!currentReasonRead(job))return null;if(data===expired||Date.now()>=deadline)break;
      if(reasonPreparation(data)!=='building')return data;
     }
-    job.preparationExpired=true;throw Error('原因统计仍在后台更新，请稍后重试。');
-   }finally{root.clearTimeout(job.pollTimer);root.clearTimeout(job.deadlineTimer);job.pollTimer=job.deadlineTimer=null;}
+    job.expired=true;throw Error('原因统计仍在后台更新，请稍后重试。');
+   }finally{root.clearTimeout?.(job.pollTimer);root.clearTimeout?.(job.deadlineTimer);job.pollTimer=job.deadlineTimer=null;}
   }
   async function reasonsLoad({force=false,presentationOnly=false,reuseTab=false}={}){
    if(!resultAllowed()||!S.reason)return;
@@ -843,7 +860,7 @@
       clearReasonCache(semanticScope);
       S.reasonSelectionChanged=true;S.reasonError='原因分类已更新，请返回原因列表重新选择。';
      }else S.reasonError=e.message;S.reasonBusy=false;S.reasonData=null;renderReason();reasonFocus()}
-    finally{if(job.preparationExpired)job.controller?.abort();if(reasonRead===job)reasonRead=null;}
+    finally{if(job.expired)job.controller?.abort();if(reasonRead===job)reasonRead=null;}
    })();return job.promise;
   }
   const reasonContext=()=>JSON.stringify([ctx.page(),nativeStamp(),L.from,L.to,L.successFrom,L.successTo,L.successBasis,S.applied?.query||null]);
@@ -921,6 +938,7 @@
   root.withdrawReasonPage=page=>{if(S.reasonBusy||!Number.isInteger(page)||page<1)return;const max=Math.max(1,Math.ceil(Number(S.reasonData?.total||0)/S.reasonSize)),next=Math.min(max,page);if(next===S.reasonPage)return;S.reasonPage=next;reasonsLoad({presentationOnly:true})};
   root.withdrawReasonSize=size=>{if(S.reasonBusy||![20,50,100].includes(Number(size))||S.reasonSize===Number(size))return;S.reasonSize=Number(size);S.reasonPage=1;reasonsLoad({presentationOnly:true})};
   root.withdrawReasonJump=value=>{if(/^\d+$/.test(String(value)))root.withdrawReasonPage(Number(value))};
+  root.withdrawReasonCancel=()=>{if(!S.reasonBusy)return;stopReasonRead();S.reasonError='已取消读取。';renderReason();reasonFocus()};
   root.withdrawReasonOriginal=(value,title='驳回原文',exact=false)=>{S.originalNote=exact?String(value??''):cleanNote(value);S.originalNoteTitle=String(title||'驳回原文');renderReason(true);document.querySelector?.('.withdraw-original-dialog')?.querySelector('button')?.focus?.({preventScroll:true})};
   root.withdrawReasonOriginalClose=()=>{S.originalNote='';renderReason(true);reasonFocus()};
   root.withdrawReasonReturnToList=()=>{if(!S.reason||!S.reasonSelectionChanged||!['blockingVariants','blockingOrders'].includes(S.reason.kind))return;S.reason.kind='blocking';clearReasonFilters();S.reasonData=null;return reasonsLoad({force:true});};
