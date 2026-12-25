@@ -46,7 +46,10 @@ test('actual iframe → host queue → HTTP bridge aborts active and queued draw
   const cleanup=h.api.installAdminLiveBridge({source:()=>child,channel:()=> 'drawer-channel',session:module.exports.session,target:h.target});
   if(queued)for(let i=0;i<4;i++)h.send({source:child,origin:'null',data:{type:h.api.LIVE_REQUEST,id:'occupied_'+i,channel:'drawer-channel',page:'overview',request:module.exports.query}});
   const f=fixture({prepare:(ctx,handlers)=>{frame=ctx;events=handlers;Object.assign(ctx,{parent,Date,setTimeout:(fn,ms)=>{const id=++timer;timers.set(id,{fn,ms});return id;},clearTimeout:id=>timers.delete(id)});const html=h.api.makeAdminLiveDocument('<!doctype html><html></html>','drawer-channel');vm.runInContext([...html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)][0][1],ctx);ctx.hensemCurrentAdminPage=()=> 'auto_withdraw';},request:(q,o)=>frame.hensemLiveRequest(q,o)});
-  f.open();await settle();assert.equal(h.calls.length,queued?4:1);assert.equal(timers.size,1);f.ctx.withdrawReasonClose();await settle();assert.equal(timers.size,0);assert.equal(f.api.state.reasonBusy,false);
+  f.open();await settle();assert.equal(h.calls.length,queued?4:1);
+  // One drawer deadline and one iframe transport deadline, both cancelled together.
+  assert.deepEqual([...timers.values()].map(t=>t.ms),[90000,h.api.LIVE_REQUEST_TIMEOUT_MS]);
+  f.ctx.withdrawReasonClose();await settle();assert.equal(timers.size,0);assert.equal(f.api.state.reasonBusy,false);
   if(!queued)assert.equal(h.calls[0].init.signal.aborted,true);else{assert.equal(h.calls.length,4);assert(h.calls.every(c=>!c.init.signal.aborted));}
   cleanup();await settle();assert(h.calls.every(c=>c.init.signal.aborted));assert.equal(h.timers.size,0);
  }
