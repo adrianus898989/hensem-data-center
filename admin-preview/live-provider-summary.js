@@ -839,8 +839,9 @@
    const ratesAvailable=L.feeEstimateMode==='historical'||(!L.feeLookupLoading&&!L.feeLookupError);
    const feeReady=fees.complete&&ratesAvailable;
    function facts(row,items,matched,fee){
-    const amount=base.success_amount==null?null:knownNumber(row.success_amount);
-    const success=base.success_count==null?null:knownNumber(row.success_count);
+    const own=row===base?base:scopedTotal(ctx,[row],'charge');
+    const amount=knownNumber(own.success_amount);
+    const success=knownNumber(own.success_count);
     const submitted=knownNumber(row.all_count);
     const charge=matched&&amount!=null?knownNumber(fee):null;
     return {...dimensions(items),row,provider:row.provider,submitted,amount,success,rate:fraction(success,submitted),
