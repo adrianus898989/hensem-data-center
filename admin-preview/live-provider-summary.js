@@ -774,7 +774,7 @@
    {label:'统一三方',value:C(current.providers),change:changes(compared.providers,previous.providers,C,false,'',' 个'),tone:'neutral'},
    {label:hasPanda?'平台 · 有入库依据':'平台',platformCoverage:true,value:(intake.received||intake.requested>0&&intake.missing.length===intake.requested||intake.requested===0&&intake.notExpected.length>0?C(intake.received):'—')+' / '+C(intake.requested),change:{detail:intake.platforms.map(p=>p.name+'：'+p.label+'，'+p.message).join('；'),text:'',trend:'unknown'},tone:partial?'warning':'neutral'},
    {label:name+'创建金额',value:N(current.total.all_amount),change:changes(compared.total.all_amount,previous.total.all_amount,N),tone:'neutral'},
-   {label:name+'创建笔数',value:C(current.total.all_count),change:changes(compared.total.all_count,previous.total.all_count,C,false,'',' 笔'),tone:'neutral'},
+   {label:direction==='charge'&&L.collectionShare?'提交笔数':name+'创建笔数',value:C(current.total.all_count),change:changes(compared.total.all_count,previous.total.all_count,C,false,'',' 笔'),tone:'neutral'},
    {label:name+'成功金额',value:N(current.total.success_amount),change:changes(compared.total.success_amount,previous.total.success_amount,N),tone:'amount'},
    {label:name+'成功笔数',value:C(current.total.success_count),change:changes(compared.total.success_count,previous.total.success_count,C,false,'',' 笔'),tone:'amount'},
    {label:name+'成功率',value:R(current.total.success_count,current.total.all_count),change:changes(null,null,null,true),tone:'rate'},
@@ -795,6 +795,69 @@
  function pendingCollectionTable(box){
   const headers=summaryColumns('charge').map(([label])=>'<th scope="col">'+label+'</th>').join('');
   return box('代收三方汇总','<div class="live-table table-wrap" data-collection-pending aria-busy="true"><table aria-label="代收三方汇总"><thead><tr>'+headers+'</tr></thead><tbody></tbody></table></div>');
+ }
+ // A second view of the existing authorized collection result. Never use ticket
+ // submissions, payout retries, or a page slice as the order denominator.
+ function collectionShare(ctx,rows,partial,toolbar){
+  const {L,E,N,C,table,box,providerCell}=ctx;
+  const buckets=new Map(),mode=L.collectionShareSort||{key:'amount',asc:false};
+  const canUse=()=>!L.dirty&&(!root.hensemCurrentAdminPage||root.hensemCurrentAdminPage()==='providers')&&(!root.hensemRoleAllowed||root.hensemRoleAllowed('providers','view'));
+  for(const row of rows){
+   if(!row.items?.length)continue;
+   const currency=row.currency||L.currency||'';
+   if(!buckets.has(currency))buckets.set(currency,[]);
+   buckets.get(currency).push(row);
+  }
+  const platformId=r=>String(r.platformId||JSON.stringify([r.source,r.platform]));
+  function dimensions(items){
+   const platforms=new Set(),channels=new Set();
+   let missing=false;
+   for(const item of items){
+    const id=platformId(item);
+    platforms.add(id);
+    // Count distinct source channel labels within a merchant, before canonicalization.
+    const raw=item.channel_id??item.raw_channel??item.channel_name??item.raw_provider??item.sourceProvider;
+    if(!isProviderBusiness(raw)){missing=true;continue}
+    channels.add(JSON.stringify([id,String(raw).trim().toLowerCase()]));
+   }
+   return {merchants:platforms.size,channels:missing?null:channels.size};
+  }
+  const columns=[['三方','provider'],['商户数','merchants'],['通道数','channels'],['提交笔数','submitted'],['代收成功金额','amount'],['代收成功笔数','success'],['成功率','rate'],['金额占比','moneyShare'],['笔数占比','orderShare'],['综合费率','feeRate'],['估算手续费','fee'],['手续费占比','feeShare']];
+  root.providerCollectionSort=key=>{
+   if(!canUse()||!columns.some(c=>c[1]===key))return;
+   L.collectionShareSort={key,asc:mode.key===key?!mode.asc:key==='provider'};ctx.render();
+  };
+  const headers=['统计日期',...columns.map(([text,key])=>'<button type="button" class="link provider-sort-heading" onclick="providerCollectionSort(\''+key+'\')" title="按'+text+'排序">'+text+' <span aria-hidden="true">'+(mode.key===key?(mode.asc?'↑':'↓'):'↕')+'</span></button>')];
+  const date=String(L.from||'').slice(0,10),end=String(L.to||'').slice(0,10);
+  const period=E(date===end?date:date+' 至 '+end);
+  const percent=v=>v==null?'—':(100*v).toFixed(2)+'%';
+  const bar=(v,tone)=>v==null?'—':'<span class="collection-ratio '+tone+'"><span aria-hidden="true"><i style="width:'+Math.max(0,Math.min(100,100*v)).toFixed(3)+'%"></i></span>'+percent(v)+'</span>';
+  const count=v=>v==null?'—':C(v);
+  const groups=[];
+  for(const [unit,group] of buckets){
+   const base=scopedTotal(ctx,group,'charge'),fees=scopedFees(ctx,group,'charge');
+   const ratesAvailable=L.feeEstimateMode==='historical'||(!L.feeLookupLoading&&!L.feeLookupError);
+   const feeReady=fees.complete&&ratesAvailable;
+   function facts(row,items,matched,fee){
+    const amount=base.success_amount==null?null:knownNumber(row.success_amount);
+    const success=base.success_count==null?null:knownNumber(row.success_count);
+    const submitted=knownNumber(row.all_count);
+    const charge=matched&&amount!=null?knownNumber(fee):null;
+    return {...dimensions(items),row,provider:row.provider,submitted,amount,success,rate:fraction(success,submitted),
+     moneyShare:fraction(amount,base.success_amount),orderShare:fraction(success,base.success_count),
+     feeRate:fraction(charge,amount),fee:charge,feeShare:feeReady?fraction(charge,fees.amount):null};
+   }
+   const mapped=group.map(r=>facts(r,r.items,r.fee_complete&&ratesAvailable,r.estimated_fee));
+   const sorted=sortedRows(mapped,r=>r[mode.key],mode.asc);
+   const total=facts(base,group.flatMap(r=>r.items),feeReady,fees.amount);
+   const link=r=>!root.liveProviderOrders?providerCell(r):'<button type="button" class="link" title="查看当前三方和币种的代收订单" onclick="liveProviderOrders('+[r.provider,'','charge','',unit].map(v=>E(JSON.stringify(v))).join(',')+')">'+E(r.provider)+'</button>';
+   const cells=(r,sum=false)=>[sum?(partial?'已读小计':'合计'):period,sum?E(unit):link(r.row),sum?count(r.merchants):'<span title="'+E(r.row.platforms.join('、'))+'">'+count(r.merchants)+'</span>',count(r.channels),count(r.submitted),N(r.amount),count(r.success),percent(r.rate),bar(r.moneyShare,'money'),percent(r.orderShare),percent(r.feeRate),N(r.fee),bar(r.feeShare,'fees')];
+   const labels=headers.slice();labels[5]=labels[5].replace('代收成功金额 <','代收成功金额'+(unit?' ('+E(unit)+')':'')+' <');
+   groups.push(table(labels,sorted.map(r=>cells(r)), 'collection-share-table',[cells(total,true)]));
+  }
+  const empty=partial||L.loading||L.queryRetrying?'当前读取尚未完整，暂未获得可统计的代收订单。':'当前筛选范围没有代收订单。';
+  const note='提交笔数按创建的代收订单统计。成功率按成功笔数除以提交笔数计算。金额和笔数占比按当前筛选同币种的成功订单计算。通道按商户及通道标识去重，缺少标识时按原三方名统计。综合费率为估算手续费除以成功金额，费率未核齐时不计算手续费占比。';
+  return box('代收占比'+(partial?'（部分结果）':''),toolbar+(groups.join('')||'<div class="live-empty" role="status">'+empty+'</div>'),groups.length?note:'');
  }
  function render(ctx,direction){
   const {L,E,N,C,R,plus,combine,groupRows,box,table,pager,submissionAnalysis,feeForRow,ensureFeeLookup,providerCell,openDrawer}=ctx,name=direction==='charge'?'代收':'代付',issueLabel=direction==='charge'?'存款未到账':'取款未到账';
@@ -825,6 +888,16 @@
   const total=scopedTotal(ctx,rows,direction),fees=scopedFees(ctx,rows,direction),knownFee=fees.amount,readState=queryCoverage(L),intake=intakeCoverage(L,direction),partial=readState.partial||intake.partial;
   const sourceBasis=ctx.sourceBasis||'创建金额和笔数按各平台当地创建时间；成功金额和笔数按来源提供的成功统计时间，可能含跨日成功。';
   root.providerSummaryBasis=()=>{if(L.dirty)return;const comparison=comparisonScope(L,direction);openDrawer(name+'汇总 · 统计口径','<p>'+E(sourceBasis)+'成功率 = 成功笔数 ÷ 创建笔数。</p>'+'<p>'+E(feeNote)+'。'+E(feeCoverageText(fees))+'</p><p>昨日 / 前期对比：'+E(comparison.reason||comparison.detail||'同平台、同方向、同筛选范围')+'。</p><p>工单按提交日期和原支付订单核对；日报与明细差异不改变支付订单金额、笔数及刷单剔除。已知口径差异也不代表工单统计已完整。</p>')};
+  const share=direction==='charge'&&L.collectionShare===true;
+  const views=direction==='charge'?'<span class="collection-view-tabs" role="group" aria-label="代收视图">'+['三方汇总','代收占比'].map((label,i)=>'<button type="button" class="btn small" aria-pressed="'+(share===!!i)+'" onclick="providerCollectionView('+i+')">'+label+'</button>').join('')+'</span>':'';
+  if(direction==='charge')root.providerCollectionView=choice=>{
+   if(![0,1].includes(choice)||L.dirty||root.hensemCurrentAdminPage&&root.hensemCurrentAdminPage()!=='providers'||root.hensemRoleAllowed&&!root.hensemRoleAllowed('providers','view'))return;
+   L.collectionShare=!!choice;ctx.render();
+  };
+  if(share){
+   const toolbar='<div class="provider-status-actions provider-toolbar">'+views+feeControls()+'</div>';
+   return '<div class="provider-summary-report">'+readNotice(ctx)+renderMetrics(ctx,direction,rows.filter(r=>r.items?.length))+'<div class="provider-report-panel">'+collectionShare(ctx,rows,partial,toolbar)+'</div></div>';
+  }
   const submissionIds=r=>r._submissionIds||[...new Set((r.items||[]).map(x=>x.platformId).filter(Boolean))];
   const submissionFact=r=>{const m=submissionAnalysis?.metric(r._submissionTotal?null:r.provider,submissionIds(r));return m?.complete?m:null};
   const submissionCells=r=>['rate','members','count'].map(kind=>r._submissionUnavailable?'—':submissionAnalysis?.providerCell(r._submissionTotal?null:r.provider,submissionIds(r),kind,r.success_count,r.all_count)||'—');
@@ -1064,7 +1137,7 @@
    const body=shown.map((r,i)=>'<tr>'+cells(r,providerLabel(r,i),false,i).map(c=>'<td>'+c+'</td>').join('')+'</tr>'+(expanded[rowKey(r)]?breakdown(r,i):'')).join('');
    reportTable=reportTable.replace(/<tbody>[\s\S]*?<\/tbody>/,()=>'<tbody>'+body+'</tbody>');
   }
-  const toolbar='<div class="provider-status-actions provider-toolbar">'+feeControls()+workNote+(direction==='charge'?(submissionAnalysis?.note('summary')||''):'')+'</div>';
+  const toolbar='<div class="provider-status-actions provider-toolbar">'+views+feeControls()+workNote+(direction==='charge'?(submissionAnalysis?.note('summary')||''):'')+'</div>';
   return '<div class="provider-summary-report">'+readNotice(ctx)+renderMetrics(ctx,direction,rows)+
    '<div class="provider-report-panel">'+box(name+'三方汇总'+(partial?'（部分结果）':'')+' · '+issueLabel+'工单'+(publishedWindow(L)?.intraday?'（完整自然日独立统计）':''),toolbar+(scopeNote||uniqueCoverageNote||workorderGapNote||detailOnlyNote?'<div class="provider-workorder-notices">'+scopeNote+uniqueCoverageNote+workorderGapNote+detailOnlyNote+'</div>':'')+reportTable+pager(rows.length,L.localPage,L.localSize,'local'),
     '')+'</div></div>';
