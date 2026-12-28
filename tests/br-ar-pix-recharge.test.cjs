@@ -62,3 +62,27 @@ test('provider names change before filters, preserving the raw identity and the 
     assert.deepEqual(subset.rows.map(r=>r.raw_provider),i<sites.length?['PIX35','PIX35']:[]);
   }
 });
+
+test('configuration check flags missing, renamed and conflicting PIX providers without relabelling orders',async t=>{
+  const db=new PGlite();
+  t.after(()=>db.close());
+  const check=read('verify');
+  assert.doesNotMatch(check,/\b(?:insert|update|delete|truncate|alter)\b/i);
+  await db.exec(`
+    create schema private;
+    create table private.dashboard_admin_provider_overrides(country text,platform text,raw_provider text);
+    create table bindings(site text,code text,provider text,observed_at timestamptz default '2026-12-28 09:30Z');
+    insert into bindings(site,code,provider) values
+      ('POP555','PIX35','UnivePayBRL'),('POP555','PIX35',null),
+      ('POPBRA','PIX35','NewPay'),('POPLUA','PIX35','UnivePayBRL'),
+      ('POPCEU','PIX35','NewPay'),('POPCEU','PIX35','UnivePayBRL'),
+      ('POPPG','PIX35','UnivePayBRL');
+    insert into private.dashboard_admin_provider_overrides values ('BR','POPPG','PIX35');
+  `);
+  const query=check.replace(/live AS \([\s\S]*?\n\)\nSELECT s\.site/, 'live AS (table bindings) SELECT s.site');
+  const {rows}=await db.query(query);
+  assert.equal(rows.length,32);
+  const found=Object.fromEntries(rows.filter(r=>r.code==='PIX35').map(r=>[r.site,r.verdict]));
+  assert.deepEqual(found,{POP555:'missing_provider',POP678:'absent',POP888:'absent',
+    POPBEM:'absent',POPBRA:'reassigned',POPCEU:'conflicting_providers',POPLUA:'match',POPPG:'override'});
+});
