@@ -380,7 +380,12 @@
  const newarUpdatedClockSelectable=()=>L.direction==='withdraw'&&selected().length>0&&selected().every(platform=>orderSource(platform)==='newar');
  const sourceSuccessClockUnavailable=(platform,result,direction)=>{const key=direction+'SuccessTimeAvailable',caps=result?.capabilities||result?.platform?.capabilities||platform?.capabilities;if(orderSource(platform)==='panda')return caps?.successCoverageAvailable!==true||caps?.[key]!==true||platform?.capabilities?.[key]===false;if(orderSource(platform)==='newar'&&direction==='withdraw'&&(result?.successBasis==='source_updated'||!result&&statisticWindowsEnabled()&&newarUpdatedClockSelectable()&&L.successBasis==='source_updated'))return !!result&&(result.withdrawSecondaryTimeAvailable===false||caps?.withdrawSecondaryTimeAvailable===false);return result?.successTimeAvailable===false||caps?.successTimeAvailable===false||platform?.capabilities?.successTimeAvailable===false||result?.[key]===false||caps?.[key]===false||platform?.capabilities?.[key]===false||direction==='withdraw'&&orderSource(platform)==='wg'};
  const createdSuccessReadable=result=>result?.successBasis==='created'&&result.capabilities?.successCohort==='created_at_current_stored_status'&&result.capabilities?.independentSuccessWindow===false;
- const sourceSuccessTimeUnavailable=(platform,result,direction)=>createdSuccessReadable(result)?false:sourceSuccessClockUnavailable(platform,result,direction);
+ const sourceSuccessTimeUnavailable=(platform,result,direction)=>{
+  // Unsupported Panda requests fail inside their own worker. Until a platform
+  // returns rows, its missing clock cannot mask the other provider subtotals.
+  if(!result&&orderSource(platform)==='panda'&&providerDirection(state.page))return false;
+  return createdSuccessReadable(result)?false:sourceSuccessClockUnavailable(platform,result,direction);
+ };
  const updatedSuccessBasis=(platform,result)=>result?.successBasis==='source_updated'||[result?.successTimeBasis,result?.capabilities?.successTimeBasis,result?.platform?.capabilities?.successTimeBasis,platform?.capabilities?.successTimeBasis].includes('order_updated_at');
  const completedSuccessBasis=(platform,result)=>[result?.successTimeBasis,result?.capabilities?.successTimeBasis,result?.platform?.capabilities?.successTimeBasis,platform?.capabilities?.successTimeBasis].includes('source_completed_at');
  const successTimeLabel=(platform,result)=>result?.successBasis==='source_updated'?'成功统计时间（源订单更新时间）':updatedSuccessBasis(platform,result)?'成功统计时间（订单更新时间）':completedSuccessBasis(platform,result)?'成功时间（源订单完成时间）':'成功时间';
@@ -453,7 +458,7 @@
  }
  const pandaAggregatePage=()=>['time','amount','matrix','provider_daily'].includes(state.page);
  function pandaAnalysisRow(row,direction=row.direction){
-  if(!selected().some(p=>orderSource(p)==='panda'))return row;
+  if(providerDirection(state.page)?!L.results.some(r=>orderSource(r.platform)==='panda'):!selected().some(p=>orderSource(p)==='panda'))return row;
   const future=Number.isInteger(Number(row.hour))&&row.hour!==null&&row.hour!==undefined&&(L.results||[]).some(result=>{
    const c=result.pandaCoverage;if(c?.reason!=='verified_created_prefix_only')return false;
    const zone=result.platform.timezone,start=localClock(Date.parse(c.effectiveStartAt),zone),last=localClock(Date.parse(c.dataCutoff)-1,zone);
@@ -485,6 +490,15 @@
  function pandaAggregateBlockedView(){return '<div class="live-status live-error" data-panda-aggregate-blocked role="status"><strong>所选窗口完整性尚未确认</strong><p>暂不显示汇总、图表或分析明细，未确认数据不按 0 计算。可在订单列表核对所选时段的回执与已入库明细，在平台数据接入查看逐日缺单；混合选择时，可取消未完成平台后重新查询。</p><button type="button" class="btn" onclick="liveQuery(true)">重新核验</button></div>';}
  function pandaSourceNotice(){
   if(L.dirty||L.loading||!L.pageQueried)return '';
+  if(providerDirection(state.page)){
+   const platforms=(L.queryPlatforms||[]).filter(p=>orderSource(p)==='panda'&&!notOperating(p));
+   if(!platforms.length)return '';
+   const ids=new Set(platforms.map(p=>p.id)),returned=L.results.filter(r=>ids.has(r.platform?.id));
+   const cutoffs=returned.filter(r=>r.pandaCoverage?.reason==='verified_created_prefix_only').map(r=>formatTime(r.pandaCoverage.dataCutoff,r.platform.timezone)).sort();
+   const prefix=cutoffs.length?' · '+C(cutoffs.length)+' 家为已核验小计，巴西当地截止 '+E(cutoffs[0])+(cutoffs[0]!==cutoffs.at(-1)?' 至 '+E(cutoffs.at(-1)):'')+'（不含，非全天）':'';
+   const note=!statisticWindowsEnabled()?'统计组件未加载，请重新加载页面':HensemStatisticWindows.hasSuccessWindow(L)?'暂不支持成功时间筛选，清空成功时间后可查':'按创建订单的当前状态统计'+(L.direction==='withdraw'?'，提现仅含已审核订单':'');
+   return '<div class="live-panel-note" data-panda-existing-source>熊猫汇总已返回 '+C(returned.length)+' / '+C(platforms.length)+' · '+note+prefix+(returned.length<platforms.length?' · 未返回平台不计为零':'')+'</div>';
+  }
   const {platforms,results,complete}=pandaCurrentCoverage();if(!platforms.length)return '';
   const prefixes=complete?platforms.map(p=>({platform:p,coverage:results.get(p.id)?.pandaCoverage})).filter(x=>x.coverage?.reason==='verified_created_prefix_only'):[];
   const notes=complete||state.page==='orders'?platforms.flatMap(p=>(results.get(p.id)?.summary||[]).map(r=>(platforms.length>1?p.name+' · ':'')+(r.direction==='withdraw'?'已审核提现':'充值')+'创建单当前成功 '+C(r.created_success_count??null)+' / '+C(r.all_count??null)+' 笔')):[];
@@ -508,18 +522,21 @@
   return '<div class="live-panel-note" data-panda-existing-source><strong>'+label+'</strong> · 熊猫原生订单明细 · 按平台当地时间。充值源完成时间仅逐笔展示，成功时间窗口尚未完整核验；提现仅包含已审核订单，不统计成功时间轴、时效或代付中存量。'+(notes.length?notes.map(E).join('；')+'。':'')+'旧日报快照独立展示，不与明细相加。</div>';
  }
  const backendSource=value=>!['','reports','report','sheet','google_sheets','recharge_review','withdraw_review','unknown'].includes(String(value||'').toLowerCase());
- const pandaNativePage=()=>['orders','time','amount','matrix','provider_daily'].includes(state.page);
- const queryableSource=p=>orderSource(p)==='panda'?pandaNativePage():!p.source||['ar','newar','game66','lg','wg','duoli','kb'].includes(orderSource(p));
+ // Only authorized native catalog entries can supply provider facts. BR and
+ // BR_PANGHU share the display country but retain distinct IDs and scopes.
+ const pandaNativePage=p=>['orders','time','amount','matrix','provider_daily'].includes(state.page)||['providers','provider_payout'].includes(state.page)&&(!p||!!p.id&&!p.reportOnly&&p.country==='巴西'&&p.currency==='BRL'&&['BR','BR_PANGHU'].includes(p.scopeGroup??p.scope_group));
+ const queryableSource=p=>orderSource(p)==='panda'?pandaNativePage(p):!p.source||['ar','newar','game66','lg','wg','duoli','kb'].includes(orderSource(p));
  const unsupportedLgFields=new Set(['systemOrderId','thirdPartyOrderNumber','utr','recordedFee']);
  function orderCapability(p,key){if(!p||p.reportOnly||orderSource(p)==='lg'&&unsupportedLgFields.has(key))return false;if(typeof p.capabilities?.[key]==='boolean')return p.capabilities[key];return key==='systemOrderId'?orderSource(p)==='newar':key==='thirdPartyOrderNumber'?['newar','game66'].includes(orderSource(p)):false;}
  function orderFieldValue(p,key,value){return p?.capabilities?.[key]===false||orderSource(p)==='lg'&&unsupportedLgFields.has(key)?null:value;}
  const orderSearchAttributes=(key,label)=>orderCapability(orderPlatform(),key)?'':'disabled title="当前来源未提供可检索的'+label+'"';
  function visibleCatalog(){
-  const rows=[...(reportData?.catalog()||L.catalog.filter(p=>orderSource(p)!=='panda').map(displayIdentity)),...(pandaNativePage()?L.catalog.filter(p=>orderSource(p)==='panda').map(displayIdentity):[])],chosen=new Set(activeValues('platform'));
+  const rows=[...(reportData?.catalog()||L.catalog.filter(p=>orderSource(p)!=='panda').map(displayIdentity)),...(pandaNativePage()?L.catalog.filter(p=>orderSource(p)==='panda').map(displayIdentity).filter(pandaNativePage):[])],chosen=new Set(activeValues('platform'));
   const currentSuperlg=new Set(rows.filter(p=>!p.reportOnly&&orderSource(p)==='lg'&&p.country==='菲律宾'&&String(p.name).toUpperCase()==='SUPERLG').map(platformTeam));
   // Historical operator reports keep their own source keys and dedicated page.
   // Hide the redundant directory option, without widening a retained selection.
-  return rows.filter(p=>displayPlatformAllowed(p)&&!(p.reportOnly&&p.historicalSource&&p.country==='菲律宾'&&String(p.name).toUpperCase()==='SUPERLG'&&currentSuperlg.has(platformTeam(p))&&!chosen.has(p.id)));
+  const brSummary=['providers','provider_payout'].includes(state.page);
+  return rows.filter(p=>displayPlatformAllowed(p)&&!(brSummary&&p.country==='巴西'&&p.reportOnly&&!chosen.has(p.id))&&!(p.reportOnly&&p.historicalSource&&p.country==='菲律宾'&&String(p.name).toUpperCase()==='SUPERLG'&&currentSuperlg.has(platformTeam(p))&&!chosen.has(p.id)));
  }
  function pageReadAuthority(){
   const platforms=(L.catalog||[]).map(p=>[p.id,p.team,p.source,p.sourceName,p.country,p.currency,p.timezone,p.capabilities]).sort((a,b)=>String(a[0]).localeCompare(String(b[0])));
@@ -1541,6 +1558,12 @@
  }
  async function readAggregate(request,serial,allowCache=false,bounded=false,isCurrent=()=>true){
   if(!isCurrent())throw Error('查询已替换');
+  // Reject unsupported Panda clocks per platform, inside the worker. A throw
+  // while constructing the request list would abort every other source too.
+  if(providerDirection(state.page)&&orderSource(L.catalog.find(p=>p.id===request.platformId))==='panda'){
+   if(!statisticWindowsEnabled())throw Error('统计组件未加载，请重新加载页面');
+   if(request.successBasis!=='created'||request.successStartAt||request.successEndAt)throw Error('熊猫仅支持按创建时间汇总，请清空成功时间筛选');
+  }
   if(usesPreparedAggregate(request)){
    if(!preparedAggregates)throw Error('统计读取组件未载入，请重新加载页面');
    const context=aggregateAccessContext(),page=state.page,native=aggregateNativeIdentity(request),scope=aggregateQueryScope(),ownerCurrent=()=>isCurrent()&&serial===L.serial&&page===state.page&&context===aggregateAccessContext()&&!!native&&native===aggregateNativeIdentity(request);let result;

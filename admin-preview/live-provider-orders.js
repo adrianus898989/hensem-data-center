@@ -45,7 +45,15 @@
   function targets(s=current){return (s?.targets||[]).filter(t=>!s.platformId||t.platform.id===s.platformId)}
   function counts(mode){return targets().some(t=>t[mode]===null)?null:targets().reduce((n,t)=>n+t[mode],0)}
   const targetSuccessAvailable=(t,d)=>t.createdCohort===true?t.secondaryAvailable!==false:t.secondaryAvailable!==false&&successAvailable(t.platform,d);
-  function requestFor(target,s){const q={...target.request,status:s.mode==='success'?'success':target.request.status};if(target.windows){q.startAt=target.windows[s.mode==='success'&&!target.createdCohort?'successStartAt':'startAt'];q.endAt=target.windows[s.mode==='success'&&!target.createdCohort?'successEndAt':'endAt'];if(target.createdCohort)q.successBasis='created';if(s.mode==='success'&&!targetSuccessAvailable(target,s.direction))throw Error('所选成功统计时间的订单明细暂不可用');}return q;}
+  function requestFor(target,s){const q={...target.request,status:s.mode==='success'?'success':target.request.status};if(target.windows){q.startAt=target.windows[s.mode==='success'&&!target.createdCohort?'successStartAt':'startAt'];q.endAt=target.windows[s.mode==='success'&&!target.createdCohort?'successEndAt':'endAt'];if(target.createdCohort)q.successBasis='created';if(s.mode==='success'&&!targetSuccessAvailable(target,s.direction))throw Error('所选成功统计时间的订单明细暂不可用');}
+   if(target.prefix){
+    const c=target.prefix,same=(a,b)=>Number.isFinite(Date.parse(a))&&Date.parse(a)===Date.parse(b);
+    if(!target.createdCohort||!same(c.effectiveStartAt,q.startAt)||!same(c.dataCutoff,c.effectiveEndAt)||
+      !same(q.endAt,c.requestedEndAt)||!(Date.parse(q.startAt)<Date.parse(c.dataCutoff)&&Date.parse(c.dataCutoff)<Date.parse(q.endAt)))throw Error('熊猫明细与汇总时段不一致，请重新查询');
+    q.endAt=c.dataCutoff;
+   }
+   return q;
+  }
   function show(){
    if(!current)return;
    const s=current,total=counts(s.mode),max=Math.max(1,Math.ceil(total/20)),successLabels=[...new Set(targets().map(t=>successTimeLabel(t.platform)))],successLabel=targets().every(t=>t.createdCohort)?'创建订单当前成功状态':successLabels.length===1?(successLabels[0]==='成功统计时间（订单更新时间）'?'成功统计时间（多利按更新时间）':successLabels[0]):'成功统计时间（'+[successLabels.some(x=>x.includes('更新时间'))?'多利按更新时间':'',successLabels.some(x=>x.includes('完成时间'))?'KB按完成时间':''].filter(Boolean).join('；')+'）';
@@ -59,7 +67,9 @@
    const status=s.loading?'<div class="live-status">正在读取订单明细…</div>':s.error?'<div class="live-status live-error">'+E(s.error)+' <button class="btn small" onclick="liveProviderOrderPage('+s.page+')">重试</button></div>':'';
    const orderTable=s.loading||s.error?'':table(['平台','包网来源','订单号','金额','原始三方 / 通道','原始类型','原始状态','创建时间',successLabel,'归类依据'],rows,'live-provider-orders');
    const orderPanel=s.loading||s.error?nav:box('订单号与归类依据',orderTable+nav);
-   openDrawer(s.provider+' · '+(s.direction==='charge'?'代收':'代付')+'订单',tabs+platformFilter+note+usdt+status+orderPanel);
+   const cutoffs=targets().filter(t=>t.prefix).map(t=>E(t.platform.name)+' '+E(formatTime(t.prefix.dataCutoff,t.platform.timezone)));
+   const cutoffNote=cutoffs.length?'<div class="live-definition">部分时段，明细与汇总均截至平台当地时间（不含）　'+cutoffs.join('、')+'</div>':'';
+   openDrawer(s.provider+' · '+(s.direction==='charge'?'代收':'代付')+'订单',tabs+platformFilter+cutoffNote+note+usdt+status+orderPanel);
   }
   async function load(){
    if(!current)return;controller?.abort();controller=typeof AbortController==='function'?new AbortController():null;const signal=controller?.signal,s=current,token=++serial;s.loading=true;s.error='';s.rows=[];show();
@@ -91,7 +101,8 @@
     const newarWithdraw=String(result.platform?.source||'').toLowerCase().replaceAll('_','')==='newar'&&direction==='withdraw',created=rows.reduce((n,r)=>n+Number(r.all_count||0),0),success=newarWithdraw&&rows.some(r=>r.success_count===null)?null:rows.reduce((n,r)=>n+Number(r.success_count||0),0);
     if(!(created||success||success===null))return null;
     const createdCohort=result.successBasis==='created'&&result.capabilities?.successCohort==='created_at_current_stored_status'&&result.capabilities?.independentSuccessWindow===false,windows=result.successBasis?{startAt:result.startAt,endAt:result.endAt,successStartAt:result.successStartAt,successEndAt:result.successEndAt,successBasis:result.successBasis}:null,updated=String(result.platform?.source||'').toLowerCase()==='duoli'&&(result.capabilities?.successTimeBasis||result.platform?.capabilities?.successTimeBasis)==='order_updated_at',caps=result.capabilities||result.platform?.capabilities||{},secondaryAvailable=createdCohort?!rows.some(r=>r.success_count==null):!windows||!!(windows.successStartAt&&windows.successEndAt&&(windows.successBasis==='source_updated'?updated:!updated)&&caps.successTimeAvailable!==false&&caps[direction+'SuccessTimeAvailable']!==false&&!rows.some(r=>r.success_count==null));
-    return {platform:result.platform,created,success,windows,createdCohort,secondaryAvailable,request:{...(newarWithdraw&&L.status==='success'&&!secondaryAvailable?{}:query(result.platform,'details')),...(currencyScoped?{currency}:{}),providers:root.HensemProviderNames?.queryNames?.([provider],result.platform?.country,rows.flatMap(r=>r.provider_names||[r.sourceProvider??r.provider]))??[provider],direction,offset:0,limit:20}};
+    const prefix=isPanda(result.platform)&&result.pandaCoverage?.reason==='verified_created_prefix_only'?result.pandaCoverage:null;
+    return {platform:result.platform,created,success,windows,createdCohort,secondaryAvailable,prefix,request:{...(newarWithdraw&&L.status==='success'&&!secondaryAvailable?{}:query(result.platform,'details')),...(currencyScoped?{currency}:{}),providers:root.HensemProviderNames?.queryNames?.([provider],result.platform?.country,rows.flatMap(r=>r.provider_names||[r.sourceProvider??r.provider]))??[provider],direction,offset:0,limit:20}};
    }).filter(Boolean).sort((a,b)=>String(a.platform.name).localeCompare(String(b.platform.name))||String(a.platform.id).localeCompare(String(b.platform.id)));
    if(platformId&&!targets.some(t=>t.platform.id===platformId))return;
    if(currencyScoped&&!targets.length){cancel();openDrawer('订单明细','<div class="live-status live-error">当前已查询结果没有该三方与币种的订单明细</div>');return;}

@@ -589,9 +589,12 @@
   }
   const platforms=[...expected].map(([id,p])=>{
    const result=returned.get(id),failure=failed.get(id),inactive=L.platformLifecycleFor?.(p,L)?.notOperating===true,status=inactive?'not_operating':result?'received':failure?'failed':L.queryPaused?'paused':L.loading||L.queryRetrying?'loading':'not_read';
-   const label={not_operating:'未营业',received:'已读取',failed:'读取失败',paused:'已暂停',loading:'读取中',not_read:'未读取'}[status];
+   const prefix=!inactive&&result?.platform?.source==='panda'&&result.pandaCoverage?.reason==='verified_created_prefix_only';
+   const cutoff=prefix?result.pandaCoverage.dataCutoff:null;
+   const label=prefix?'已读取部分时段':({not_operating:'未营业',received:'已读取',failed:'读取失败',paused:'已暂停',loading:'读取中',not_read:'未读取'}[status]);
    const message=inactive?'用户已确认此日期未营业，不计缺失且不填零':result?'本次查询已返回':failure?(failure.message||'读取失败'):L.queryPaused?'切换页面后暂停，尚未完成读取':L.loading||L.queryRetrying?'正在读取，尚未返回':'本次查询尚未返回该平台';
-   return {id:p.id||'',name:p.name||result?.platform?.name||p.id||'平台名称未提供',source:p.source||result?.platform?.source||'',status,label,message};
+   const until=cutoff&&Number.isFinite(Date.parse(cutoff))?new Date(cutoff).toLocaleString('zh-CN',{timeZone:result.platform.timezone||'America/Sao_Paulo',hour12:false}):'待核验';
+   return {id:p.id||'',name:p.name||result?.platform?.name||p.id||'平台名称未提供',source:p.source||result?.platform?.source||'',status,label,...(prefix?{prefix:true,message:'按平台当地时间核至 '+until+'（不含），后续时段未计入'}:{message})};
   });
   const missing=platforms.filter(p=>!['received','not_operating'].includes(p.status)),notOperating=platforms.filter(p=>p.status==='not_operating'),received=platforms.filter(p=>p.status==='received').length;
   return {platforms,missing,failures:missing.filter(p=>p.status==='failed'),received,notOperating,requested:platforms.length-notOperating.length,
@@ -630,14 +633,14 @@
    const hasMissing=dates.length>0||raw?.status==='missing'&&!(difference&&declaredMissing.every(date=>differenceDays.some(day=>day.date===date)));
    const received=!hasMissing&&(!!raw&&raw.received===true&&['received','complete','zero_complete'].includes(raw.status)||difference&&days.filter(day=>day.expected!==false).every(day=>day.received===true||day.zeroConfirmed===true)||observedCreated);
    const observedOnly=received&&!difference&&(!raw||raw.received!==true);
-   const complete=received&&raw?.complete===true&&['complete','zero_complete'].includes(raw.status)&&days.every(day=>day.expected===false||day.complete===true);
+   const complete=!platform.prefix&&received&&raw?.complete===true&&['complete','zero_complete'].includes(raw.status)&&days.every(day=>day.expected===false||day.complete===true);
    const status=hasMissing?'missing':complete?raw.status:received?'received':'unverified';
    const message=observedOnly?'已读取到创建订单；整日完整性尚未核验':raw?intakeReason(raw)||(status==='missing'?'所选日期缺少创建数据':complete?'创建日数据已核验':received?'已收到创建数据，尚无整日收齐证明':'创建数据采集情况待核验'):
     !scoped?'当前查询的创建数据采集情况尚未核验':data.status==='loading'?'正在核对创建数据采集情况':data.status==='error'?data.error||'创建数据采集核验失败':'该平台的创建数据采集情况尚未核验';
    return {...platform,readStatus:platform.status,readLabel:platform.label,readMessage:platform.message,status,label:difference&&!hasMissing?intakeStatusLabels.difference:intakeStatusLabels[status],received,complete,difference,observedOnly,observedCreated,days,missingDates:dates,message};
   });
   const expectedPlatforms=platforms.filter(p=>p.expected!==false),notExpected=platforms.filter(p=>p.expected===false),missing=expectedPlatforms.filter(p=>p.status==='missing'),unverified=expectedPlatforms.filter(p=>!p.complete),received=expectedPlatforms.filter(p=>p.received).length,complete=expectedPlatforms.filter(p=>p.complete).length;
-  return {platforms,notExpected,missing,unverified,received,complete,requested:expectedPlatforms.length,ready,active:!!data,partial:missing.length>0||expectedPlatforms.some(p=>p.difference)||!!data&&(!ready||expectedPlatforms.some(p=>!p.received)),from,to,error:scoped&&data.status==='error'?data.error||'采集核验失败':''};
+  return {platforms,notExpected,missing,unverified,received,complete,requested:expectedPlatforms.length,ready,active:!!data,partial:missing.length>0||expectedPlatforms.some(p=>p.difference||p.prefix)||!!data&&(!ready||expectedPlatforms.some(p=>!p.received)),from,to,error:scoped&&data.status==='error'?data.error||'采集核验失败':''};
  }
  // Intake status belongs in the compact platform card; detailed reasons open on demand.
  function workorderGapReasons(coverage){
@@ -732,7 +735,7 @@
   const expected=new Set(query.platforms.filter(p=>!blocked.has(String(p.id).trim().toLowerCase())).map(p=>String(p.id).trim().toLowerCase()));
   const index=results=>{const map=new Map();for(const r of results||[]){const p=r.platform,id=String(p?.id||'').trim().toLowerCase();if(!id||!expected.has(id)||blocked.has(id)||!Array.isArray(r.groups?.provider))continue;map.set(id,map.has(id)?null:r)}return map};
   const a=index(L.results),b=index(L.comparisonResults),current=[],previous=[];
-  for(const [id,r] of a){const prior=b.get(id);if(!r||!prior)continue;const p=r.platform,q=prior.platform;if(!p.currency||!p.timezone||!p.country||p.currency!==L.currency||p.country!==L.country||['country','currency','timezone','source'].some(k=>p[k]!==q[k]))continue;current.push(r);previous.push(prior)}
+  for(const [id,r] of a){const prior=b.get(id);if(!r||!prior||[r,prior].some(t=>t.pandaCoverage?.reason==='verified_created_prefix_only'))continue;const p=r.platform,q=prior.platform;if(!p.currency||!p.timezone||!p.country||p.currency!==L.currency||p.country!==L.country||['country','currency','timezone','source'].some(k=>p[k]!==q[k]))continue;current.push(r);previous.push(prior)}
   if(!current.length)return empty('没有同范围的两期数据，暂不可比');
   const expectedCount=query.requested-intake.notExpected.length;
   const full=current.length===expectedCount&&!query.partial&&intake.complete===intake.requested&&priorIntake.complete===priorIntake.requested;
@@ -765,9 +768,11 @@
    return {detail:comparison.detail+'。'+priorLabel+' '+format(before)+unit+' · '+caption+' '+absolute+' · '+d.display,text:absolute+'（'+(d.display==='新增 / 无基数'?'无基数':d.display)+'）',trend:d.trend};
   };
   const fees=current.fees,feeReason=currentFeeMode&&L.feeLookupLoading?'费率读取中…':currentFeeMode&&L.feeLookupError?'费率读取失败，暂不可比':!compared.fees.complete||!previous.fees.complete?'费率未完全匹配，暂不比较':'';
+  const hasPanda=intake.platforms.some(p=>p.source==='panda');
+  const prefixes=intake.platforms.filter(p=>p.prefix).length;
   const cards=[
    {label:'统一三方',value:C(current.providers),change:changes(compared.providers,previous.providers,C,false,'',' 个'),tone:'neutral'},
-   {label:'平台',platformCoverage:true,value:(intake.received||intake.requested>0&&intake.missing.length===intake.requested||intake.requested===0&&intake.notExpected.length>0?C(intake.received):'—')+' / '+C(intake.requested),change:{detail:intake.platforms.map(p=>p.name+'：'+p.label+'，'+p.message).join('；'),text:'',trend:'unknown'},tone:partial?'warning':'neutral'},
+   {label:hasPanda?'平台 · 有入库依据':'平台',platformCoverage:true,value:(intake.received||intake.requested>0&&intake.missing.length===intake.requested||intake.requested===0&&intake.notExpected.length>0?C(intake.received):'—')+' / '+C(intake.requested),change:{detail:intake.platforms.map(p=>p.name+'：'+p.label+'，'+p.message).join('；'),text:'',trend:'unknown'},tone:partial?'warning':'neutral'},
    {label:name+'创建金额',value:N(current.total.all_amount),change:changes(compared.total.all_amount,previous.total.all_amount,N),tone:'neutral'},
    {label:name+'创建笔数',value:C(current.total.all_count),change:changes(compared.total.all_count,previous.total.all_count,C,false,'',' 笔'),tone:'neutral'},
    {label:name+'成功金额',value:N(current.total.success_amount),change:changes(compared.total.success_amount,previous.total.success_amount,N),tone:'amount'},
@@ -778,9 +783,10 @@
   if(partial)for(const card of cards){if(!card.platformCoverage){if(readState.empty)card.value='—'}}
   const unseen=intake.platforms.filter(p=>p.expected!==false&&p.readStatus==='received'&&!p.received&&!p.complete&&!intake.missing.includes(p));
   const names=items=>items.map(p=>p.name).join('、');
-  const platformText=intake.missing.length?'缺 '+names(intake.missing):readState.partial?'未读 '+names(readState.missing):unseen.length?'未见创建 '+names(unseen):intake.complete!==intake.requested?'完整性待核验':'查看平台';
+  const detailText=intake.missing.length?'缺 '+names(intake.missing):readState.partial?'未读 '+names(readState.missing):unseen.length?'未见创建 '+names(unseen):intake.complete!==intake.requested?'完整性待核验':'查看平台';
+  const platformText=hasPanda?'已读 '+readState.received+'/'+readState.requested+(prefixes?' · '+prefixes+' 家部分时段':intake.missing.length?' · 缺 '+intake.missing.length+' 家':intake.complete!==intake.requested?' · 待核验':' · 查看明细'):detailText;
   if(!unavailable)for(const card of cards)card.change.detail=(range.calendarDays>1?'较前期':'较昨日')+(comparison.label?' · '+comparison.label:'')+'；'+card.change.detail;
-  return '<div class="provider-summary-kpis">'+cards.map(c=>'<div class="provider-kpi provider-kpi-'+c.tone+'" title="'+E(c.change.detail)+'"><div class="provider-kpi-value"><label>'+c.label+(c.badge?'<span class="provider-partial">'+c.badge+'</span>':'')+'</label><strong>'+c.value+'</strong></div><div class="provider-kpi-comparison">'+(c.platformCoverage?'<button type="button" class="link provider-platform-coverage-button" onclick="providerSummaryPlatformCoverage()" title="'+E(platformText+(intake.error?'；'+intake.error:'')+'；点击查看采集与接口读取明细')+'">'+E(platformText)+'</button>':'')+(c.change.text?'<span class="provider-kpi-change '+E(c.change.trend)+'">'+E(c.change.text)+'</span>':'')+'</div></div>').join('')+'</div>';
+  return '<div class="provider-summary-kpis">'+cards.map(c=>'<div class="provider-kpi provider-kpi-'+c.tone+'" title="'+E(c.change.detail)+'"><div class="provider-kpi-value"><label>'+c.label+(c.badge?'<span class="provider-partial">'+c.badge+'</span>':'')+'</label><strong>'+c.value+'</strong></div><div class="provider-kpi-comparison">'+(c.platformCoverage?'<button type="button" class="link provider-platform-coverage-button" onclick="providerSummaryPlatformCoverage()" title="'+E(detailText+(intake.error?'；'+intake.error:'')+'；点击查看采集与接口读取明细')+'">'+E(platformText)+'</button>':'')+(c.change.text?'<span class="provider-kpi-change '+E(c.change.trend)+'">'+E(c.change.text)+'</span>':'')+'</div></div>').join('')+'</div>';
  }
  function summaryColumns(direction){
   return [['统一三方','provider'],['平台','platform_count'],['类型','type'],['全部金额','all_amount'],['全部笔数','all_count'],['成功金额','success_amount'],['成功笔数','success_count'],['金额占比','amount_share'],['笔数占比','count_share'],['成功率','success_rate'],...(direction==='charge'?[['剔除后成功率','adjusted_rate'],['无充值人数','invalid_members'],['无效笔数','invalid_count']]:[]),...(direction==='withdraw'?[['代付中金额','pending_amount'],['代付中笔数','pending_count']]:[]),['当前参考费率','fee_rate'],['估算手续费','estimated_fee'],['手续费占比','fee_share'],
@@ -845,7 +851,14 @@
      return [E(p.name),E(p.source||'—'),E(day.date),E((day.direction?({charge:'代收',withdraw:'代付'}[day.direction]||day.direction)+' · ':'')+type),E(status),E(intakeReason(day)||p.message)];
     });
    });
-   openDrawer('平台采集与读取情况',(coverage.error?'<p>'+E(coverage.error)+'</p>':'')+'<p>创建数据 '+(coverage.ready||coverage.received?C(coverage.received):'待核验')+' / '+C(coverage.requested)+' 个平台 · 完整性已核验 '+C(coverage.complete)+' 个 · 待核验 '+C(coverage.unverified.length)+' 个'+(coverage.notExpected.length?' · 开通前 '+C(coverage.notExpected.length)+' 个，不计缺失':'')+(coverage.missing.length?' · 缺少创建数据 '+C(coverage.missing.length)+' 平台':'')+'</p>'+table(['平台','包网','日期','数据类型','采集状态','原因'],detailRows)+box('接口读取状态',table(['平台','包网','读取状态','原因'],query.platforms.map(p=>[E(p.name),E(p.source||'—'),E(p.label),E(p.message)])))+'<p class="live-definition">按本次查询所选平台及创建日期逐日核对。返回零订单也计为已读取，但只有源数据明确确认零笔才算零笔已确认；仅有成功日记录不能补齐创建日订单。完整性仍待核验的平台不标记为已齐；工单原单缺项另行核对。</p>');
+   const sources=new Map();
+   for(const p of platforms){
+    if(p.expected===false)continue;
+    const source=({panda:'熊猫',ar:'AR',wg:'WG'})[p.source]||p.source||'其他';
+    const n=sources.get(source)||{received:0,count:0};n.count++;if(p.readStatus==='received')n.received++;sources.set(source,n);
+   }
+   const bySource=sources.has('熊猫')?'<p>已读 / 应查　'+Array.from(sources,([key,n])=>E(key)+' '+C(n.received)+' / '+C(n.count)).join(' · ')+'</p>':'';
+   openDrawer('平台采集与读取情况',bySource+(coverage.error?'<p>'+E(coverage.error)+'</p>':'')+'<p>创建数据 '+(coverage.ready||coverage.received?C(coverage.received):'待核验')+' / '+C(coverage.requested)+' 个平台 · 完整性已核验 '+C(coverage.complete)+' 个 · 待核验 '+C(coverage.unverified.length)+' 个'+(coverage.notExpected.length?' · 开通前 '+C(coverage.notExpected.length)+' 个，不计缺失':'')+(coverage.missing.length?' · 缺少创建数据 '+C(coverage.missing.length)+' 平台':'')+'</p>'+table(['平台','包网','日期','数据类型','采集状态','原因'],detailRows)+box('接口读取状态',table(['平台','包网','读取状态','原因'],query.platforms.map(p=>[E(p.name),E(p.source||'—'),E(p.label),E(p.message)])))+'<p class="live-definition">按本次查询所选平台及创建日期逐日核对。返回零订单也计为已读取，但只有源数据明确确认零笔才算零笔已确认；仅有成功日记录不能补齐创建日订单。完整性仍待核验的平台不标记为已齐；工单原单缺项另行核对。</p>');
   };
   root.providerSummaryWorkorderPlatforms=function(){
    if(L.dirty)return;
@@ -971,10 +984,10 @@
    return '<span class="provider-unique-value'+(partial?' is-partial':'')+'" tabindex="0" title="'+E(note)+'">'+(value===null?'—':key.endsWith('Count')?C(value):N(value))+(partial&&value!==null?'<span class="provider-partial">部分</span>':'')+'</span>';
   };
   const cells=(r,label,summary=false,index=0)=>{
-   const w=r.uniqueOrders,rate=R(r.success_count,r.all_count);
-   return [label,'<span title="'+E(summary?'去重平台数':(r.sources.join(' / ')||'仅工单记录')+' · '+r.platforms.join('、'))+'">'+C(r.platforms.length)+'</span>',summary?'—':summaryTypeCell(r,index,true),
-    readState.empty?'—':N(r.all_amount),readState.empty?'—':C(r.all_count),readState.empty?'—':N(r.success_amount),readState.empty?'—':C(r.success_count),readState.empty?'—':R(r.success_amount,total.success_amount),readState.empty?'—':R(r.success_count,total.success_count),'<span title="按成功 / 创建：'+C(r.success_count)+' / '+C(r.all_count)+' 笔">'+(readState.empty?'—':rate)+'</span>',...(direction==='charge'?submissionCells(r):[]),
-    ...(direction==='withdraw'?[readState.empty?'—':N(r.pending_amount),readState.empty?'—':C(r.pending_count)]:[]),summary?'—':rateButton(displayedRate(r,feeForRow(r)),index),feeCell(r),r.estimated_fee==null?'—':R(r.estimated_fee,knownFee),
+   const onlyTickets=!summary&&issueOnly(r),noOrders=readState.empty||onlyTickets,w=r.uniqueOrders,rate=R(r.success_count,r.all_count);
+   return [label,onlyTickets?'—':'<span title="'+E(summary?'去重平台数':(r.sources.join(' / ')||'仅工单记录')+' · '+r.platforms.join('、'))+'">'+C(r.platforms.length)+'</span>',summary?'—':summaryTypeCell(r,index,true),
+    noOrders?'—':N(r.all_amount),noOrders?'—':C(r.all_count),noOrders?'—':N(r.success_amount),noOrders?'—':C(r.success_count),noOrders?'—':R(r.success_amount,total.success_amount),noOrders?'—':R(r.success_count,total.success_count),onlyTickets?'—':'<span title="按成功 / 创建：'+C(r.success_count)+' / '+C(r.all_count)+' 笔">'+(noOrders?'—':rate)+'</span>',...(direction==='charge'?submissionCells(r):[]),
+    ...(direction==='withdraw'?[noOrders?'—':N(r.pending_amount),noOrders?'—':C(r.pending_count)]:[]),summary?'—':rateButton(displayedRate(r,feeForRow(r)),index),feeCell(r),r.estimated_fee==null?'—':R(r.estimated_fee,knownFee),
     ...issueKeys.map(key=>uniqueCell(r.uniqueOrders,displayedIssueKeys[key])),...(direction==='charge'?kycIssueKeys.map(key=>kycCell(r.uniqueOrders,key)):[]),
     issueRate(w),summary?'':'<button class="link" aria-expanded="'+!!expanded[rowKey(r)]+'" onclick="providerSummaryToggle('+index+')">'+(expanded[rowKey(r)]?'收起':'展开')+'</button>'];
   };
@@ -983,6 +996,7 @@
    r.issues=L.workorders&&items.some(i=>i.issues)?Object.fromEntries(issueKeys.map(k=>[k,items.reduce((n,i)=>n+Number(i.issues?.[k]||0),0)])):null;r.uniqueOrders=fullScope?uniqueWorkorderFacts([L.workorders?.byDirection?.[direction]]):null;return cells(r,'<strong>'+label+'</strong>',true)};
   const coverage=L.workorders?.coverage;
   const detailOnly=direction==='charge'?coverage?.detailOnly:null;
+  const scopeNote=L.country==='巴西'&&readState.platforms.some(p=>p.source==='panda'||p.source==='wg')?'<span class="provider-inline-status">工单仅统计 AR 和新 AR，熊猫、WG 仅计订单。</span>':'';
   const detailOnlyNote=knownNumber(detailOnly?.platformDays)>0?'<span class="provider-inline-status" title="'+E('所选平台与日期已收到 '+C(detailOnly.collectedTickets)+' 条存款工单；最近入库 '+(detailOnly.latestReceivedAt||'时间未提供')+'。明细已用于原单统计，但没有完整日报，不能认定整日已收齐。')+'">工单已读采集明细 · '+C(detailOnly.platformDays)+' 平台日尚无日报，完整性待核验</span>':'';
   const partialOrderRows=rows.filter(r=>r.uniqueOrders&&workorderNeedsReview(r.uniqueOrders.coverage));
   root.providerSummaryCoverage=function(){
@@ -1052,7 +1066,7 @@
   }
   const toolbar='<div class="provider-status-actions provider-toolbar">'+feeControls()+workNote+(direction==='charge'?(submissionAnalysis?.note('summary')||''):'')+'</div>';
   return '<div class="provider-summary-report">'+readNotice(ctx)+renderMetrics(ctx,direction,rows)+
-   '<div class="provider-report-panel">'+box(name+'三方汇总'+(partial?'（部分结果）':'')+' · '+issueLabel+'工单'+(publishedWindow(L)?.intraday?'（完整自然日独立统计）':''),toolbar+(uniqueCoverageNote||workorderGapNote||detailOnlyNote?'<div class="provider-workorder-notices">'+uniqueCoverageNote+workorderGapNote+detailOnlyNote+'</div>':'')+reportTable+pager(rows.length,L.localPage,L.localSize,'local'),
+   '<div class="provider-report-panel">'+box(name+'三方汇总'+(partial?'（部分结果）':'')+' · '+issueLabel+'工单'+(publishedWindow(L)?.intraday?'（完整自然日独立统计）':''),toolbar+(scopeNote||uniqueCoverageNote||workorderGapNote||detailOnlyNote?'<div class="provider-workorder-notices">'+scopeNote+uniqueCoverageNote+workorderGapNote+detailOnlyNote+'</div>':'')+reportTable+pager(rows.length,L.localPage,L.localSize,'local'),
     '')+'</div></div>';
  }
  root.HensemProviderSummary={render,pendingCollectionTable,buildRows,parseFee,estimate,estimateFacts,currentReferenceFeeFacts,feeModeRow,tieredFeeRule,feeSummary,feeCoverageText,feeHistoryLabel,feeCandidates,confirmedFeeRule,queryCoverage,intakeCoverage,workorderPlatformGaps,workorderPlatformNeedsReview,rawWorkorderAmountComparison,overviewDimensions,isProviderBusiness,buildPlatformRows,providerType,providerTypeCell,indonesiaMethods,lg111Methods:indonesiaMethods,sortedRows,sortableTable,knownNumber,fraction,feeSortValue};
