@@ -48,3 +48,14 @@ test('live collection view keeps platform scope and performs no requests on swit
  assert.match(h.html(),/1,200\.00/);assert.equal(h.calls.length,n);
  h.c.providerCollectionView(0);assert.match(h.html(),/provider-summary-table/);
 });
+test('a different provider with missing data suppresses only the affected shares and totals',()=>{
+ for(const key of ['success_amount','success_count']){
+  const a=entry('a','KnownPay',100,1,2,3),b=entry('b','SparsePay',200,1,2,4);
+  b[key]=null;
+  const html=open([a,b]).html(),r=cells(html).find(x=>x[1]==='KnownPay');
+  assert.deepEqual(r.slice(4,8),['2','100.00','1','50.00%']);
+  assert.equal(r[11],'3.00');
+  assert.equal(r[key==='success_amount'?8:9],'—');
+  assert.equal(cells(html,'tfoot')[0][key==='success_amount'?5:6],'—');
+ }
+});
