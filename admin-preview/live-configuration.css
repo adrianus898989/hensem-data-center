@@ -82,6 +82,12 @@ body.live-admin .withdraw-reason-table table{min-width:700px}
 body.live-admin .withdraw-reason-table td:first-child,body.live-admin .withdraw-reason-table td:nth-last-child(-n+2){max-width:440px;min-width:120px;white-space:pre-wrap;overflow-wrap:anywhere}
 body.live-admin .withdraw-note{display:block;max-width:230px;white-space:pre-wrap}
 body.live-admin .withdraw-stat-table .cell-sub{display:block;font-size:10px;color:#7085a9;line-height:1.8}
+body.live-admin .withdraw-stat-table .withdraw-count-detail{margin:0;padding:0;border:0;background:none}
+body.live-admin .withdraw-stat-table .withdraw-count-detail>summary,body.live-admin .withdraw-stat-table .withdraw-duration-detail{display:inline-block;list-style:none;border:0;background:none;box-shadow:none;padding:0;margin:0;font:inherit;color:inherit;text-align:inherit;cursor:pointer;text-decoration:underline dotted #99adc4;text-underline-offset:3px}
+body.live-admin .withdraw-stat-table .withdraw-count-detail>summary::-webkit-details-marker{display:none}
+body.live-admin .withdraw-stat-table .withdraw-count-detail>small{display:block;font-size:11px;line-height:1.5;color:#526780;margin-top:4px}
+body.live-admin .withdraw-stat-table :is(.withdraw-count-detail>summary,.withdraw-duration-detail):is(:hover,:focus-visible){color:#006c80;text-decoration:underline}
+body.live-admin .withdraw-stat-table :is(.withdraw-count-detail>summary,.withdraw-duration-detail):focus-visible{outline:2px solid #00798d;outline-offset:3px}
 body.live-admin .withdraw-delta{display:inline-block;padding:1px 4px;border-radius:4px;font-size:10px}
 body.live-admin .withdraw-delta.good{background:#e5f7ee;color:#087f55}
 body.live-admin .withdraw-delta.bad{background:#fff0f0;color:#c63e4a}
