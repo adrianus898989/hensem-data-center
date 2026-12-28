@@ -15,7 +15,7 @@ test('YASH shows real withdrawal counts while missing classification remains unk
  assert.deepEqual(row.slice(1,4),['100','80','5']);assert.match(row[4],/^80.00%/);assert.match(row[5],/^5.00%/);
  assert.deepEqual(row.slice(6,8),['—','—']);assert.match(row[8],/^—/);assert.match(row[9],/^—/);
  assert.match(html,/<label>自动出款<\/label><strong>—<\/strong>/);assert.match(html,/<label>人工处理<\/label><strong>—<\/strong>/);
- assert.match(html,/未分处理方式 100 笔 · 100.00%/);assert.match(html,/未分类单独列出，不推定为人工/);
+ assert.match(html,/未分处理方式 100 笔 · 100.00%/);assert.match(html,/待确认的订单已计入总笔数/);
 });
 test('mixed classification shows confirmed sums against all received orders and leaves unknown orders separate',()=>{
  const ar=yash({platform:'AR-SYNTHETIC',total:40,success:30,rejected:10,classificationAvailable:true,reasonAvailable:true,autoCount:10,manualCount:30});
