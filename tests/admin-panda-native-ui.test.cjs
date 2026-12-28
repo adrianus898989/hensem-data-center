@@ -88,12 +88,17 @@ test('Panda incomplete, missing or wrong-window receipt coverage cannot enter ag
 });
 
 
-test('Panda native catalog injection cannot replace a legacy feed identity or authorize native aggregate on existing summary pages',async()=>{
+test('Native Panda stays separate from legacy reports and cannot query unsupported success clocks on summary pages',async()=>{
  const {feed,summary}=helpers('admin-report-data.test.cjs','feed,summary');const old=feed({system:'PANDA',name:PANDA.name,rawPlatform:PANDA.sourceName,team:'胖虎',country:'巴西',rawCountry:'BR',currency:'BRL'});
  for(const page of ['overview','merchants','providers','provider_payout']){
   const h=harness({page,reports:true,platforms:[PANDA],beforeLive(c){const create=c.HensemLiveReportData.create;c.HensemLiveReportData.create=options=>(c.pandaTestReport=create(options));},handler:q=>q.action==='catalog'?{platforms:[PANDA]}:q.action==='collectedData'?{rows:[old]}:q.action==='reportSummary'?{feeds:q.feeds.map(f=>summary(f))}:{rows:[],total:0}});
   await settle();await h.c.pandaTestReport.loadCatalog();const catalog=h.c.pandaTestReport.catalog();assert.equal(catalog.length,1);assert.equal(catalog[0].reportOnly,true);assert(catalog[0].id.startsWith('report:'));assert.equal(catalog[0].orderPlatformIds.length,0);assert.equal(catalog[0].feeds[0].rawPlatform,PANDA.sourceName);
-  scope(h);h.L.platform='all';h.L.multi.platform=[];await h.c.liveQuery();await settle();assert.equal(h.calls.filter(q=>q.action==='aggregate'&&q.platformId===PANDA.id).length,0,page);assert.equal(h.L.results.length,0);assert.doesNotMatch(h.nodes.get('liveFilters').innerHTML,/入库明细<|入库明细</);
+  scope(h);h.L.platform='all';h.L.multi.platform=[];await h.c.liveQuery();await settle();assert.equal(h.calls.filter(q=>q.action==='aggregate'&&q.platformId===PANDA.id).length,0,page);assert.equal(h.L.results.length,0);
+  if(['providers','provider_payout'].includes(page)){
+   assert.match(h.nodes.get('liveFilters').innerHTML,/入库明细</);
+   assert.deepEqual(Array.from(h.L.queryPlatforms,p=>p.id),[PANDA.id]);
+   assert.match(h.html(),/统计组件未加载/);
+  }else assert.doesNotMatch(h.nodes.get('liveFilters').innerHTML,/入库明细</);
   await h.c.pandaTestReport.load({country:'巴西',sources:['panda'],direction:page==='provider_payout'?'withdraw':'charge',from:h.L.from,to:h.L.to});const q=h.calls.find(q=>q.action==='reportSummary');assert(q);assert.equal(q.feeds[0].system,'PANDA');assert.equal(q.feeds[0].platform,PANDA.sourceName);assert.equal(q.feeds[0].sourceKind,'google_sheets');assert.equal(h.c.pandaTestReport.state.result.feeds[0].groups[0].metrics.amount,300);assert.match(h.c.pandaTestReport.render({page}),/300\.00/);
  }
 });

@@ -6,7 +6,10 @@ const vm=require('node:vm');
 const {PGlite}=require('@electric-sql/pglite');
 const root=path.join(__dirname,'..');
 const read=file=>fs.readFileSync(path.join(root,file),'utf8');
-const aliases=read('supabase/admin-live-provider-aliases.sql');
+const {build}=require('../scripts/build-india-moneypay-rapay-alias-patch.cjs');
+const previous=build(require('./fixtures/india-moneypay-rapay-alias-baseline.json')).changes
+  .filter(f=>!f.signature.includes('team_provider'));
+const pakistan=read('supabase/migrations/20261116130412_pakistan_provider_channel_aliases.sql');
 const migration=read('supabase/migrations/20261204075108_arzupay_global_exact_provider_alias.sql');
 
 test('only the approved entire label is shared across countries and query inputs',()=>{
@@ -30,17 +33,14 @@ test('install preserves existing aliases and grants while both report resolvers 
   const db=new PGlite();
   try{
     await db.exec('create schema private; create role authenticated; create role anon; create role service_role;');
-    await db.exec(aliases);
-    // Reconstruct the preceding version with only the two lookup hooks removed.
-    const definitions=(await db.query(`select pg_get_functiondef(p.oid) as ddl from pg_proc p
-      where p.oid in ('private.dashboard_admin_live_provider_alias(text,text)'::regprocedure,
-      'private.dashboard_admin_live_confirmed_usdt_provider(text,text)'::regprocedure)`)).rows;
-    for(const {ddl} of definitions){
-      const previous=ddl.replace('private.dashboard_global_exact_provider_alias(raw_name),','')
-        .replace('select coalesce(private.dashboard_global_exact_provider_alias(p_raw),(case','select (case')
-        .replace(",'-','g'));",",'-','g');");
-      await db.exec(previous);
+    // Replay the version this hash-guarded migration was actually built for.
+    // Today's generated aliases also include later additions in other countries.
+    for(const f of previous){
+      await db.exec(f.desired_definition);
+      await db.exec('revoke all on function '+f.signature+' from public, anon, authenticated, service_role;'+
+        'grant all on function '+f.signature+' to postgres;');
     }
+    await db.exec(pakistan);
     await db.exec(migration);
     await db.exec(migration);
     for(const country of ['IN','ID','PK']){

@@ -8,7 +8,7 @@ function load(name,extra=''){
   const code=ts.transpileModule(fs.readFileSync(path.join(base,name+'.ts'),'utf8')+extra,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText;
   vm.runInNewContext(code,{module:out,exports:out.exports,require:id=>load(id.replace(/^\.\//,''))},{filename:name});return out.exports;
 }
-const api=load('thirdPartyNameMap','\nexport const approvedAdminAliases=[...UPLOADED_THIRD_PARTY_ALIASES,...MANUAL_THIRD_PARTY_ALIAS_FIXES,{country:"印度",canonical:"",aliases:[...CONFIRMED_INDIA_CHANNEL_ALIASES.keys(),...CONFIRMED_INDIA_CHANNEL_ALIASES.values()]}];\nexport const approvedDisplayAliases=CONFIRMED_DISPLAY_ALIASES; export const approvedGlobalAliases=GLOBAL_EXACT_PROVIDER_ALIASES; export const approvedQueryAliases=CONFIRMED_INDIA_QUERY_PROVIDER_ALIASES; export const pakistanQueryAliases=PAKISTAN_QUERY_PROVIDER_ALIASES; export const pakistanRawAliases=pakistanAliasMap; export const pakistanCollectionMethods=pakistanMethods; export const pakistanScope=isPakistanProviderScope; export const pakistanKey=pakistanChannelKey; export const legacyPakistanNamesByGroup=LEGACY_PAKISTAN_PROVIDER_NAMES;');
+const api=load('thirdPartyNameMap','\nexport const approvedAdminAliases=[...UPLOADED_THIRD_PARTY_ALIASES,...MANUAL_THIRD_PARTY_ALIAS_FIXES,{country:"印度",canonical:"",aliases:[...CONFIRMED_INDIA_CHANNEL_ALIASES.keys(),...CONFIRMED_INDIA_CHANNEL_ALIASES.values()]}];\nexport const approvedDisplayAliases=CONFIRMED_DISPLAY_ALIASES; export const approvedGlobalAliases=GLOBAL_EXACT_PROVIDER_ALIASES; export const approvedQueryAliases=CONFIRMED_INDIA_QUERY_PROVIDER_ALIASES; export const brazilScopes=BRAZIL_PROVIDER_SCOPES; export const brazilScope=isBrazilProviderScope; export const brazilQueryAliases=BRAZIL_QUERY_PROVIDER_ALIASES; export const brazilRawAliases=brazilAliasMap; export const pakistanQueryAliases=PAKISTAN_QUERY_PROVIDER_ALIASES; export const pakistanRawAliases=pakistanAliasMap; export const pakistanCollectionMethods=pakistanMethods; export const pakistanScope=isPakistanProviderScope; export const pakistanKey=pakistanChannelKey; export const legacyPakistanNamesByGroup=LEGACY_PAKISTAN_PROVIDER_NAMES;');
 const byCountry={};
 // Preserve punctuation/version identity; normalize whitespace around an actual dash.
 const key=name=>name.trim().toLowerCase().replace(/\s*[-‐‑‒–—﹘﹣－]\s*/g,'-');
@@ -20,9 +20,12 @@ for (const [canonical, aliases] of Object.entries(api.legacyPakistanNamesByGroup
   for (const raw of [canonical,...aliases]) byCountry["巴基斯坦"][key(raw)] = canonical;
 }
 for (const [raw, canonical] of api.pakistanRawAliases) byCountry["巴基斯坦"][raw] = canonical;
+for (const [raw, canonical] of api.brazilRawAliases) byCountry["巴西"][raw] = canonical;
 const sorted=Object.fromEntries(Object.keys(byCountry).sort().map(country=>[country,Object.fromEntries(Object.entries(byCountry[country]).sort(([a],[b])=>a.localeCompare(b,'en')))]));
 const countryAliases=Object.fromEntries(['IN','INDIA','印度线下','印度盘口','印度线下盘口','香港','红膏蟹','紅膏蟹','HK_TEAM','HONG_KONG','GAME66_HK','RED_CRAB','GAME66_RED_CRAB'].map(name=>[name,'印度']));
 for (const scope of ['PK','PKR','PAKISTAN']) countryAliases[scope]='巴基斯坦';
+const providerCountryAliases={...countryAliases};
+for (const scope of api.brazilScopes) providerCountryAliases[scope]='巴西';
 // Enumerate existing approved outputs only; hints never become directory rows.
 // The server independently resolves every name and proves any empty projection.
 function canonicalNames(country){
@@ -44,7 +47,7 @@ revoke all on function private.dashboard_global_exact_provider_alias(text) from 
 create or replace function private.dashboard_admin_live_provider_alias(p_country text,p_name text)
 returns text language sql immutable set search_path='' as $function$
  with identity as (
-  select coalesce($countries$${JSON.stringify(countryAliases)}$countries$::jsonb->>upper(btrim(p_country)),p_country) country,
+  select coalesce($countries$${JSON.stringify(providerCountryAliases)}$countries$::jsonb->>upper(btrim(p_country)),p_country) country,
     p_name raw_name,coalesce(nullif(btrim(regexp_replace(btrim(p_name),$suffix$${suffix}$suffix$,'')),''),p_name) base_name
  ), aliases as (
   select $aliases$${JSON.stringify(sorted,null,2)}$aliases$::jsonb->country names,$display$${JSON.stringify(display)}$display$::jsonb displays,raw_name,base_name from identity
@@ -61,8 +64,9 @@ revoke all on function private.dashboard_admin_live_provider_alias(text,text) fr
 -- This helper is private and grants no new client access.
 create or replace function private.dashboard_admin_live_confirmed_usdt_provider(p_country text,p_raw text)
 returns text language sql immutable set search_path='' as $function$
- select coalesce(private.dashboard_global_exact_provider_alias(p_raw),(case coalesce($countries$${JSON.stringify(countryAliases)}$countries$::jsonb->>upper(btrim(p_country)),p_country)
+ select coalesce(private.dashboard_global_exact_provider_alias(p_raw),(case coalesce($countries$${JSON.stringify(providerCountryAliases)}$countries$::jsonb->>upper(btrim(p_country)),p_country)
    when '印度' then $confirmed$${JSON.stringify(confirmedRaw)}$confirmed$::jsonb
+   when '巴西' then $brconfirmed\${"univepaybrl-pix":"UnivePay"}$brconfirmed$::jsonb
    when '巴基斯坦' then $pakistan$${JSON.stringify(Object.fromEntries(api.pakistanRawAliases))}$pakistan$::jsonb
  end)->>regexp_replace(lower(btrim(regexp_replace(btrim(p_raw),$suffix$${suffix}$suffix$,''))),'[[:space:]]*[-‐‑‒–—﹘﹣－][[:space:]]*','-','g'));
 $function$;
@@ -72,8 +76,12 @@ commit;
 fs.writeFileSync(path.join(__dirname,'../supabase/admin-live-provider-aliases.sql'),sql);
 const browser=`// Generated approved country aliases; no production rows.
 (function(root){'use strict';
-const names=${JSON.stringify(sorted)},countries=${JSON.stringify(countryAliases)},display=${JSON.stringify(display)},suffix=new RegExp(${JSON.stringify(suffix)}),providerAliasKey=${key.toString()};
+const names=${JSON.stringify(sorted)},countries=${JSON.stringify(providerCountryAliases)},display=${JSON.stringify(display)},suffix=new RegExp(${JSON.stringify(suffix)}),providerAliasKey=${key.toString()};
 const CONFIRMED_INDIA_QUERY_PROVIDER_ALIASES=${JSON.stringify(api.approvedQueryAliases)};
+const BRAZIL_PROVIDER_SCOPES=${JSON.stringify(api.brazilScopes)};
+const isBrazilProviderScope=${api.brazilScope.toString()};
+const BRAZIL_QUERY_PROVIDER_ALIASES=${JSON.stringify(api.brazilQueryAliases)};
+const brazilAliasMap=new Map(BRAZIL_QUERY_PROVIDER_ALIASES.flatMap(([raw,canonical])=>[[providerAliasKey(raw),canonical],[providerAliasKey(canonical),canonical]]));
 const GLOBAL_EXACT_PROVIDER_ALIASES=new Map(${JSON.stringify(exactGlobalPairs)});
 const PAKISTAN_QUERY_PROVIDER_ALIASES=${JSON.stringify(api.pakistanQueryAliases)};
 const pakistanAliasMap=new Map(PAKISTAN_QUERY_PROVIDER_ALIASES.flatMap(([raw,canonical])=>[[providerAliasKey(raw),canonical],[providerAliasKey(canonical),canonical]]));

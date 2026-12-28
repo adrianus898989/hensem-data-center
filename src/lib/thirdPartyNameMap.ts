@@ -40,7 +40,7 @@ function countryKey(value?: string): string {
   if (!raw) return "";
   // Owner-confirmed team geography. This is name matching only, never access scope.
   if (/^(?:IN|INDIA|香港|红膏蟹|紅膏蟹|HK_TEAM|HONG_KONG|GAME66_HK|RED_CRAB|GAME66_RED_CRAB)$/i.test(raw)) return "印度";
-  if (raw.includes("胖虎巴西")) return "巴西";
+  if (isBrazilProviderScope(raw)) return "巴西";
   if (raw.includes("巴西")) return "巴西";
   if (isPakistanProviderScope(raw) || raw.includes("巴基斯坦")) return "巴基斯坦";
   if (raw.includes("菲律宾")) return "菲律宾";
@@ -242,6 +242,47 @@ function providerAliasKey(name: string): string {
   return name.trim().toLowerCase().replace(/\s*[-‐‑‒–—﹘﹣－]\s*/g, "-");
 }
 
+// Labels only. Team/platform access and the original stored provider remain unchanged.
+const BRAZIL_PROVIDER_SCOPES = ["巴西", "BR", "胖虎巴西", "BR_PANGHU"];
+function isBrazilProviderScope(country?: string): boolean {
+  return BRAZIL_PROVIDER_SCOPES.includes(String(country || "").trim().toUpperCase());
+}
+
+// Full, confirmed names from the Brazilian order and work-order directories.
+// Do not strip arbitrary PIX numbers, currency codes or dp-/wd- prefixes.
+const BRAZIL_PROVIDER_CHANNELS: readonly (readonly [string, ...string[]])[] = [
+  ["BestPay", "BestPay(BRL)", "BestPayBRL-PIX", "BestPayBRL", "dp-bestPay", "wd-bestPay"],
+  ["GDP支付", "GdpPayBRL-PIX", "GdpPay", "GDP", "GdpPayBRL", "dp-gdpPay", "wd-gdpPay"],
+  ["QQPay", "QQPay(BRL)(二)", "QQPayBRL-PIX", "QQPayBRL", "QQPay(BRL)", "dp-qqPay", "wd-qqPay"],
+  ["UnivePay", "Univepay", "UnivePay(BRL)", "UnivePayBRL-PIX", "UnivePayBRL", "dp-univePay", "wd-univePay"],
+  ["VPS", "PIX23", "VPSPayBRL", "VPSPay", "VPSPayBRL-PIX", "dp-vpsPay", "wd-vpsPay"],
+  ["TransafePay", "PIX9", "PIX 9", "PIX-9", "TransafePayBRL", "dp-tran", "wd-tran"],
+  ["DyPay", "PIX24", "DyPayV2", "DyPayBRL", "DyPayV2BRL"],
+  ["MegiPay", "PIX25", "dp-megiPay", "wd-megiPay", "MegiPayBRL-PIX", "MegiPay_306"],
+  ["CBPay", "CBPayBRL-PIX", "dp-cbPay", "wd-cbPay", "CBPAY巴西"],
+  ["KPPay", "KPPayBRL-PIX", "dp-kpPay", "wd-kpPay"],
+  ["GoldenPay", "GoldenPayBRL-PIX", "dp-goldenPay", "wd-goldenPay"],
+  ["PayGrid", "PayGridBRL-PIX", "dp-paygrid", "wd-paygrid"],
+  ["YoPay", "YoPayBRL-PIX", "dp-yoPay", "wd-yoPay"],
+  ["SeasPay", "SeasPayBRL-PIX", "dp-seasPay", "wd-seasPay"],
+  ["RXPay", "RXPayBRL-PIX"],
+  ["VmixPay", "VmixPayBRL-PIX"],
+  ["FriendsPay", "dp-friendsPay", "wd-friendsPay"],
+  ["HiPay", "dp-hiPay", "wd-hiPay"],
+  ["HyPay", "dp-hyPay", "wd-hyPay"],
+  ["LionPay", "dp-lionPay", "wd-lionPay"],
+  ["LumoPay", "dp-lumoPay", "wd-lumoPay"],
+  ["PcPay", "dp-pcPay", "wd-pcPay"],
+  ["TxPay", "dp-txPay", "wd-txPay"],
+  ["WinPay", "dp-winPay", "wd-winPay"],
+];
+const BRAZIL_QUERY_PROVIDER_ALIASES = BRAZIL_PROVIDER_CHANNELS.flatMap(([canonical, ...aliases]) =>
+  aliases.map(raw => [raw, canonical] as const));
+const brazilAliasMap = new Map<string, string>();
+for (const [canonical, ...aliases] of BRAZIL_PROVIDER_CHANNELS) {
+  for (const name of [canonical, ...aliases]) brazilAliasMap.set(providerAliasKey(name), canonical);
+}
+
 const PAKISTAN_QUERY_PROVIDER_ALIASES = PAKISTAN_PROVIDER_CHANNELS.flatMap(([canonical, , names]) =>
   names.map(raw => [raw, canonical] as const));
 
@@ -284,20 +325,27 @@ export function confirmedThirdPartyQueryNames(providers: readonly string[], coun
   if (!providers.length) return [];
   const pakistan = isPakistanProviderScope(country);
   const india = /^(?:IN|INDIA|印度(?:线下)?(?:盘口)?|香港|红膏蟹|紅膏蟹|HK_TEAM|HONG_KONG|GAME66_HK|RED_CRAB|GAME66_RED_CRAB)$/i.test(String(country || "").trim());
-  const aliases = pakistan ? PAKISTAN_QUERY_PROVIDER_ALIASES : india ? CONFIRMED_INDIA_QUERY_PROVIDER_ALIASES : [];
+  const brazil = isBrazilProviderScope(country);
+  const aliases = pakistan ? PAKISTAN_QUERY_PROVIDER_ALIASES : india ? CONFIRMED_INDIA_QUERY_PROVIDER_ALIASES
+    : brazil ? BRAZIL_QUERY_PROVIDER_ALIASES : [];
   const names = new Set(providers);
   const selectedCount = names.size;
   for (const [raw, canonical] of GLOBAL_EXACT_PROVIDER_ALIASES) {
     if (names.has(raw) || names.has(canonical)) { names.add(raw); names.add(canonical); }
   }
-  const wanted = new Set(providers.map(name => canonicalThirdPartyName(name, country)));
+  // Legacy display heuristics may recognize a fragment such as PIX23 in
+  // an unrelated free-form label. Never widen a read filter on that basis.
+  const queryName = (name: string) => brazil
+    ? brazilAliasMap.get(providerAliasKey(stripThirdPartyTypeSuffix(name))) || name
+    : canonicalThirdPartyName(name, country);
+  const wanted = new Set(providers.map(queryName));
   const affected = new Set(aliases.map(([, canonical]) => canonical).filter(name => wanted.has(name)));
   if (!affected.size && names.size === selectedCount) return [...providers];
   if (affected.size) {
     const observedNames = typeof observed === "function" ? observed() : observed;
     if (!Array.isArray(observedNames) || observedNames.length > 10000) throw Error("三方原始名称过多，请缩小范围");
     for (const [raw, canonical] of aliases) if (affected.has(canonical)) { names.add(raw); names.add(canonical); }
-    for (const raw of observedNames) if (typeof raw === "string" && raw.trim() && affected.has(canonicalThirdPartyName(raw, country))) names.add(raw);
+    for (const raw of observedNames) if (typeof raw === "string" && raw.trim() && affected.has(queryName(raw))) names.add(raw);
   }
   if (names.size > 200 || [...names].some(name => !valid(name))) throw Error("三方筛选名称过多或无效，请缩小范围");
   return [...names].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
@@ -969,6 +1017,10 @@ export function canonicalThirdPartyName(value: string, country?: string): string
   if (!raw) return "未知三方";
   const globalAlias = GLOBAL_EXACT_PROVIDER_ALIASES.get(raw);
   if (globalAlias) return globalAlias;
+  if (isBrazilProviderScope(country)) {
+    const brazilAlias = brazilAliasMap.get(providerAliasKey(stripThirdPartyTypeSuffix(raw)));
+    if (brazilAlias) return brazilAlias;
+  }
 
   const businessStripped = stripBusinessSuffix(raw);
   const strippedRaw = stripThirdPartyTypeSuffix(businessStripped);
