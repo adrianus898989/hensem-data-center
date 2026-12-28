@@ -462,3 +462,19 @@ body.live-admin .wo-ticket-section dl {display:grid;grid-template-columns:repeat
 body.live-admin .wo-ticket-section dl>div {padding:8px 12px;border-bottom:1px solid #e7ecf3;min-width:0}
 body.live-admin .wo-ticket-section dt {font-size:11px;color:#50617a}
 body.live-admin .wo-ticket-section dd {margin:3px 0 0;color:#162946;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+
+/* Collection summary and share the same filters and loaded order rows. */
+.live-admin .collection-view-tabs{display:inline-flex;align-items:center;gap:2px;background:#eef4f6;border-radius:6px;padding:2px}
+.live-admin .collection-view-tabs .btn{white-space:nowrap;box-shadow:none;border-color:transparent;background:transparent}
+.live-admin .collection-view-tabs .btn[aria-pressed=true]{background:#076c80;color:#fff;border-color:#076c80}
+.live-admin .collection-share-table{max-width:100%;max-height:68vh;overflow:auto;font-variant-numeric:tabular-nums}
+.live-admin .collection-share-table table{width:100%;min-width:1160px;table-layout:auto}
+.live-admin .collection-share-table :is(th,td){padding:8px 9px;text-align:right;white-space:nowrap}
+.live-admin .collection-share-table :is(th,td):nth-child(-n+2){text-align:left}
+.live-admin .collection-share-table th{position:sticky;top:0;z-index:2;background:#eff5f7}
+.live-admin .collection-share-table tfoot td{font-weight:650;background:#edf5fa}
+.live-admin .collection-share-table td:nth-child(5){font-weight:600;color:#1d445d}
+.live-admin .collection-share-table .collection-ratio{display:inline-grid;grid-template-columns:minmax(42px,5vw) 54px;align-items:center;gap:5px}
+.live-admin .collection-ratio>span{display:block;overflow:hidden;height:5px;border-radius:5px;background:#e9eef3}
+.live-admin .collection-ratio i{display:block;height:100%;border-radius:5px;background:#169c73}
+.live-admin .collection-ratio.fees i{background:#d88628}
