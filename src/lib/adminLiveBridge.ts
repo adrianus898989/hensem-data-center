@@ -25,6 +25,8 @@ export function validateCollectorControlRequest(p:Record<string,unknown>):Record
   const {autoLogin,intervalSeconds,notifyGroup}=p.policy as Record<string,unknown>;
   if(autoLogin!==null&&typeof autoLogin!=="boolean")throw Error("自动登录设置无效");
   if(intervalSeconds!==null&&(!Number.isSafeInteger(intervalSeconds)||Number(intervalSeconds)<60||Number(intervalSeconds)>86400))throw Error("采集间隔应为 60 至 86400 整秒");
+  if(p.taskId==="newar"&&intervalSeconds!==null&&Number(intervalSeconds)%600!==0)throw Error("新 AR 采集间隔须为 10 分钟的倍数");
+  if(p.taskId==="newar"&&notifyGroup!==null&&notifyGroup!=="off")throw Error("新 AR 仅支持沿用本机或停发全部通知");
   if(notifyGroup!==null&&(typeof notifyGroup!=="string"||!/^[A-Za-z0-9_-]{1,48}$/.test(notifyGroup)||/^-?[0-9]+$/.test(notifyGroup)))throw Error("请使用本机已登记的通知群别名");
   return {...p,policy:{autoLogin,intervalSeconds,notifyGroup}};
  }

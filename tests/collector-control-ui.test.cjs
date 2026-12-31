@@ -269,6 +269,80 @@ test('policy editor sends one versioned settings change only; saving is distinct
  w.click('运行设置');w.enter('minutes','');w.enter('seconds','');w.enter('login','keep');w.enter('route','keep');await w.click('保存设置');
  assert.deepEqual(t.policy,{autoLogin:null,intervalSeconds:null,notifyGroup:null});
 });
+function newarPolicy(version='1.2.5',initial={}){
+ const data=configured({id:'newar',label:'新 AR',desiredState:'stopped',observedState:'external_running',
+  detailCode:'external_running',restartInstance:null,...initial}),device=data.devices[0],task=device.tasks[0];
+ device.agentVersion=version;
+ const h=setup(q=>{
+  if(q.operation==='overview')return clone(data);
+  assert.equal(q.operation,'setPolicy');
+  task.policy=clone(q.policy);
+  return {ok:true,revision:++task.revision,policyRevision:++task.policyRevision};
+ });
+ return {device,task,h};
+}
+test('NEWAR 1.2.5 distinguishes defaults, saved changes and a live matching receipt for both mute and reset',async()=>{
+ const {h,task}=newarPolicy();
+ await h.api.refresh();const w=policyWires(h);
+ assert.match(h.api.render(),/本机默认/);assert.doesNotMatch(h.api.render(),/运行设置 · 尚未接入|已应用/);
+ w.click('运行设置');const editor=h.api.render();
+ assert.match(editor,/普通订单采集间隔/);assert.match(editor,/10 至 1440 分钟/);
+ assert.match(editor,/个人提醒和实时告警/);assert.match(editor,/停发或恢复需等下次有序启动/);
+ assert.doesNotMatch(editor,/collectorPolicy-seconds|collectorPolicy-group|value="alias"|仅能预存/);
+ w.enter('minutes','10');w.enter('login','no');w.enter('route','off');assert(await w.click('保存设置'));
+ assert.deepEqual(task.policy,{autoLogin:false,intervalSeconds:600,notifyGroup:'off'});
+ for(const receipt of [null,0]){
+  task.policyApplied=receipt;await h.api.refresh();
+  assert.match(h.api.render(),/已保存 · 待本机回执/);assert.doesNotMatch(h.api.render(),/本机已应用|已保存 · 尚未接入/);
+ }
+ task.policyApplied=1;await h.api.refresh();assert.match(h.api.render(),/本机已应用/);
+ w.click('运行设置');w.enter('minutes','');w.enter('login','keep');w.enter('route','keep');assert(await w.click('保存设置'));
+ assert.deepEqual(task.policy,{autoLogin:null,intervalSeconds:null,notifyGroup:null});
+ assert.match(h.api.render(),/待本机回执/);assert.doesNotMatch(h.api.render(),/本机已应用/);
+ task.policyApplied=2;await h.api.refresh();assert.match(h.api.render(),/本机已应用/);
+ assert.deepEqual(h.calls.filter(q=>q.operation!=='overview').map(q=>[q.operation,q.taskId,q.expectedRevision]),
+  [['setPolicy','newar',2],['setPolicy','newar',3]]);
+ task.pid=null;task.observedState='stopped';await h.api.refresh();
+ assert.match(h.api.render(),/上次回报已应用/);assert.doesNotMatch(h.api.render(),/本机已应用/);
+});
+test('NEWAR rejects alias injection, fractional minutes, extra seconds and out-of-range settings',async()=>{
+ const {h,task}=newarPolicy('1.2.10');
+ await h.api.refresh();const w=policyWires(h);w.click('运行设置');w.enter('login','yes');
+ for(const invalid of ['0','1','9','11','59','1439','1450','10.1','1e2']){
+  w.enter('minutes',invalid);assert.equal(await w.click('保存设置'),false);
+ }
+ w.enter('minutes','1440');h.api.policyInput('seconds','1');assert.equal(await w.click('保存设置'),false);
+ w.enter('minutes','1440');h.api.policyInput('route','alias');h.api.policyInput('group','test');
+ assert.equal(await w.click('保存设置'),false);
+ assert.equal(h.calls.length,1);
+ w.enter('route','keep');assert(await w.click('保存设置'));
+ assert.deepEqual(task.policy,{autoLogin:true,intervalSeconds:86400,notifyGroup:null});
+ assert.match(h.api.render(),/待本机回执/);
+});
+test('NEWAR does not silently discard legacy aliases or round the saved seconds',async()=>{
+ const {h,task}=newarPolicy('1.3.0',{policyRevision:1,policyApplied:1,
+  policy:{autoLogin:null,intervalSeconds:607,notifyGroup:'in_group'}});
+ await h.api.refresh();const w=policyWires(h);w.click('运行设置');
+ assert.match(h.api.render(),/原设置不兼容/);assert.match(h.api.render(),/原群别名不支持/);
+ assert.doesNotMatch(h.api.render(),/本机已应用|collectorPolicy-group|value="alias"/);
+ w.enter('login','yes');assert.equal(await w.click('保存设置'),false);
+ w.enter('route','keep');assert.equal(await w.click('保存设置'),false);
+ assert.equal(h.calls.length,1);w.enter('minutes','10');assert(await w.click('保存设置'));
+ assert.deepEqual(task.policy,{autoLogin:true,intervalSeconds:600,notifyGroup:null});
+});
+test('NEWAR capability is versioned numerically per device, separate from other tasks',async()=>{
+ for(const [version,ready] of [['1.2.4',false],['1.0',false],['1.2.5-rc',false],['',false],
+  ['1.2.5',true],['1.10.0',true],['2.0.0',true]]){
+  const {h,device,task}=newarPolicy(version);
+  device.tasks.push({...task,id:'ar',label:'AR'});
+  await h.api.refresh();assert(h.api.editPolicy(deviceId,'newar'));
+  assert.equal(/本机默认/.test(h.api.render()),ready,version);
+  assert.equal(/仅能预存/.test(h.api.render()),!ready,version);
+  h.api.cancelPolicy();assert(h.api.editPolicy(deviceId,'ar'));
+  assert.match(h.api.render(),/value="alias"/);assert.match(h.api.render(),/collectorPolicy-seconds/);
+  assert.match(h.api.render(),/仅能预存/);
+ }
+});
 test('remote settings cannot send arbitrary inputs, numeric group IDs or overwrite changes made while editing',async()=>{
  const data=configured(),t=data.devices[0].tasks[0];const h=setup(()=>clone(data));
  await h.api.refresh();const w=policyWires(h);w.click('运行设置');assert.equal(await w.click('保存设置'),false);
