@@ -162,3 +162,145 @@ test('revoked application sessions and denied networks keep distinct bounded err
  }
  const h=load();for(const operation of ['constructor','__proto__','toString'])assert.throws(()=>h.api.validateAdminLiveRequest({action:'collectorControl',operation}),/采集管理参数无效/);
 });
+
+const instance='01ab'.repeat(8);
+function managed(){
+ const data=overview();
+ Object.assign(data.devices[0].tasks[0],{desiredState:'running',observedState:'running',pid:333,
+   revision:2,restartInstance:instance,restartPending:false});
+ return data;
+}
+test('restart click is pinned to one opted-in process and sends a single action through the host',async()=>{
+ const data=managed(), t=data.devices[0].tasks[0];
+ data.devices[0].tasks.push({...t,id:'other',label:'other',restartInstance:null});
+ const h=setup(req=>req.operation==='overview'?clone(data):{ok:true,revision:3});
+ await h.api.refresh();
+ const host=fs.readFileSync(path.join(root,'admin-preview/live-data.js'),'utf8');h.ctx.collectorControl=h.api;
+ for(const name of ['collectorRestart','collectorCancelRestart']){
+  vm.runInContext(host.match(new RegExp('window\\.'+name+'=[^;]+;'))[0],h.ctx);
+ }
+ function click(name){
+  const wire=h.api.render().match(new RegExp('<button [^>]*onclick="(collector(?:Cancel)?Restart[^"]+)"[^>]*>'+name+'</button>'));
+  assert(wire,name);return vm.runInContext(wire[1],h.ctx);
+ }
+ assert.equal(h.api.render().split('>重启</button>').length,2);
+ assert(!h.api.render().includes(instance));await click('重启');await click('取消');
+ assert.equal(h.calls.length,1);await click('重启');
+ assert.match(h.api.render(),/所有平台都会短暂停采/);
+ const first=click('确认重启');assert.equal(await h.api.restart(deviceId,'demo',true),false);await first;
+ assert.deepEqual(h.calls.filter(x=>x.operation!=='overview'),[{action:'collectorControl',operation:'requestRestart',deviceId,taskId:'demo',restartInstance:instance,expectedRevision:2}]);
+ assert.match(h.api.render(),/重启请求已登记/);
+});
+test('restart is gated by online, owned, eligible state and a recent confirmation for the current instance',async()=>{
+ for(const change of [(t,h)=>h.setEdit(false),(t,h)=>h.setClock(now+91000),(t,h)=>h.setClock(now+46000),
+   t=>t.pid=555,t=>t.observedState='external_running',t=>t.restartInstance=null,t=>t.restartPending=true,
+   t=>t.restartInstance='a'.repeat(32),t=>t.revision++,t=>t.desiredState='stopped',t=>t.detailCode='stop_timeout']){
+  const data=managed(),h=setup(()=>data);await h.api.refresh();
+  assert.equal(await h.api.restart(deviceId,'demo',true),false);
+  await h.api.restart(deviceId,'demo');change(data.devices[0].tasks[0],h);
+  assert.equal(await h.api.restart(deviceId,'demo',true),false);assert.equal(h.calls.length,1);
+ }
+});
+test('bad restart replies stay unconfirmed and no request is replayed',async()=>{
+ for(const result of [{ok:true,revision:2},{ok:true,revision:4},{ok:false}]){
+  const h=setup(req=>req.operation==='overview'?managed():result);
+  await h.api.refresh();await h.api.restart(deviceId,'demo');assert.equal(await h.api.restart(deviceId,'demo',true),false);
+  assert.match(h.api.render(),/尚未确认/);await h.api.refresh();assert.equal(h.calls.filter(x=>x.operation==='requestRestart').length,1);
+ }
+});
+
+test('intake and control cross-links use the existing workspace and recheck permissions on each click',async()=>{
+ let prefix=fs.readFileSync(path.join(__dirname,'admin-navigation-performance.test.cjs'),'utf8').split(/\ntest\(/)[0];
+ prefix=prefix.replace("const layoutSources=[","const layoutSources=['live-collector-control.js',");
+ const {harness,settle}=new Function('require','__dirname',prefix+';return {harness,settle};')(require,__dirname);
+ let query=true,manage=true;
+ const h=harness({initialPage:'collector_control',roleAccess:{mode:'owner',canView:true,permissions:[]},
+  roleAllowed:(page,action)=>page==='collector_control'?manage:page==='collected_data'&&action==='query'?query:true,
+  handler:q=>q.action==='collectorControl'?overview({devices:[]}):q.action==='intakeCoverage'?{version:1,complete:true,feeds:[]}:{platforms:[]}});
+ const intake=()=>h.calls.filter(q=>q.action==='intakeCoverage').map(q=>q.operation);
+ await settle();query=false;h.c.liveOpenOperationsPage();await settle();assert.equal(h.c.state.page,'collector_control');
+ query=true;h.c.liveOpenOperationsPage();await settle();assert.equal(h.c.state.page,'collected_data');assert.deepEqual(intake(),[]);
+ query=false;await h.c.collectedCoverageQuery();assert.deepEqual(intake(),[]);
+ query=true;await h.c.collectedCoverageQuery();await settle();assert.deepEqual(intake(),['catalog']);
+ manage=false;h.c.liveOpenOperationsPage();await settle();assert.equal(h.c.state.page,'collected_data');
+ manage=true;h.c.liveOpenOperationsPage();await settle();assert.equal(h.c.state.page,'collector_control');
+ assert(!h.calls.some(q=>q.action==='collectorControl'&&q.operation!=='overview'));
+});
+
+function configured(overrides={}){
+ const data=managed(),t=data.devices[0].tasks[0];
+ Object.assign(t,{policy:{autoLogin:null,intervalSeconds:null,notifyGroup:null},policyRevision:0,policyApplied:null},overrides);
+ return data;
+}
+function policyWires(h){
+ const host=fs.readFileSync(path.join(root,'admin-preview/live-data.js'),'utf8');h.ctx.collectorControl=h.api;
+ for(const name of ['collectorEditPolicy','collectorCancelPolicy','collectorPolicyInput','collectorSavePolicy']){
+  vm.runInContext(host.match(new RegExp('window\\.'+name+'=[^;]+;'))[0],h.ctx);
+ }
+ return {
+  click(name){
+   const wire=h.api.render().match(new RegExp('<button [^>]*onclick="(collector(?:Edit|Cancel|Save)Policy[^"]+)"[^>]*>'+name+'</button>'));
+   assert(wire,name);return vm.runInContext(wire[1],h.ctx);
+  },
+  enter(key,value){
+   const wire=h.api.render().match(new RegExp('id="collectorPolicy-'+key+'"[^>]*on(?:input|change)="(collectorPolicyInput[^"]+)"'));
+   assert(wire,key);invokeWire(h,wire[1],undefined,{value});
+  }
+ };
+}
+test('policy editor sends one versioned settings change only; saving is distinct from local acknowledgement',async()=>{
+ const data=configured(),t=data.devices[0].tasks[0];
+ const h=setup(q=>{
+  if(q.operation==='overview')return clone(data);
+  t.policy=clone(q.policy);return {ok:true,revision:++t.revision,policyRevision:++t.policyRevision};
+ });
+ await h.api.refresh();const w=policyWires(h);w.click('运行设置');
+ assert.match(h.api.render(),/当前仅能预存/);assert.doesNotMatch(h.api.render(),/type="password"/);
+ w.enter('login','yes');w.enter('minutes','30');w.enter('seconds','7');w.enter('route','alias');w.enter('group','alert_IN-1');
+ await h.api.refresh();assert.match(h.api.render(),/value="alert_IN-1"/);
+ const saving=w.click('保存设置');assert.equal(await h.api.savePolicy(deviceId,'demo'),false);assert.equal(await saving,true);
+ assert.deepEqual(h.calls.filter(q=>q.operation!=='overview'),[{action:'collectorControl',operation:'setPolicy',deviceId,taskId:'demo',expectedRevision:2,
+  policy:{autoLogin:true,intervalSeconds:1807,notifyGroup:'alert_IN-1'}}]);
+ assert.match(h.api.render(),/已保存 · 尚未接入/);assert.doesNotMatch(h.api.render(),/本机已应用/);
+ t.policyApplied=0;await h.api.refresh();assert.match(h.api.render(),/待生效/);
+ t.policyApplied=1;await h.api.refresh();assert.match(h.api.render(),/本机已应用/);
+ w.click('运行设置');w.enter('login','no');w.enter('route','off');await w.click('保存设置');
+ assert.deepEqual(t.policy,{autoLogin:false,intervalSeconds:1807,notifyGroup:'off'});
+ w.click('运行设置');w.enter('minutes','');w.enter('seconds','');w.enter('login','keep');w.enter('route','keep');await w.click('保存设置');
+ assert.deepEqual(t.policy,{autoLogin:null,intervalSeconds:null,notifyGroup:null});
+});
+test('remote settings cannot send arbitrary inputs, numeric group IDs or overwrite changes made while editing',async()=>{
+ const data=configured(),t=data.devices[0].tasks[0];const h=setup(()=>clone(data));
+ await h.api.refresh();const w=policyWires(h);w.click('运行设置');assert.equal(await w.click('保存设置'),false);
+ w.enter('route','alias');
+ for(const value of ['-100123456','1234','Group name','A'.repeat(49),'off','X:Y','<x>']){
+  w.enter('group',value);assert.equal(await w.click('保存设置'),false);assert.doesNotMatch(h.api.render(),/<x>/);
+ }
+ w.enter('group','enabled');
+ for(const [m,n] of [['0','59'],['1','60'],['1.2','01'],['1440','1'],['-2','3']]){
+  w.enter('minutes',m);w.enter('seconds',n);assert.equal(await w.click('保存设置'),false);
+ }
+ w.enter('minutes','1440');w.enter('seconds','0');t.revision++;await h.api.refresh();
+ assert.match(h.api.render(),/任务已更新/);assert.equal(await w.click('保存设置'),false);
+ w.click('取消');assert.doesNotMatch(h.api.render(),/id="collectorPolicy-/);
+ assert(h.calls.every(q=>q.operation==='overview'));
+});
+test('externally running tasks allow policy staging only; unavailable, legacy and read-only tasks cannot stage changes',async()=>{
+ for(const mode of ['observedState','detailCode']){
+  const data=configured({[mode]:'external_running'}),h=setup(()=>clone(data));await h.api.refresh();
+  assert.match(h.api.render(),/外部程序仅监测/);assert.doesNotMatch(h.api.render(),/onclick="collector(?:Desired|Restart)/);
+  assert.equal(await h.api.desired(deviceId,'demo','stopped'),false);assert.equal(await h.api.restart(deviceId,'demo'),false);
+  assert(h.api.editPolicy(deviceId,'demo'));h.api.policyInput('login','yes');h.setEdit(false);
+  assert.equal(await h.api.savePolicy(deviceId,'demo'),false);assert.equal(h.calls.length,1);
+  assert.doesNotMatch(h.api.render(),/onclick="collector(?:Edit|Save)Policy/);
+ }
+ for(const data of [managed(),configured({observedState:'unavailable'}),configured({detailCode:'unavailable'})]){
+  const h=setup(()=>clone(data));await h.api.refresh();assert.equal(h.api.editPolicy(deviceId,'demo'),false);assert.doesNotMatch(h.api.render(),/onclick="collectorEditPolicy/);
+ }
+});
+test('malformed policy acknowledgements do not mark updates applied or retry',async()=>{
+ const data=configured(),h=setup(q=>q.operation==='overview'?clone(data):{ok:true,revision:3,policyRevision:10});
+ await h.api.refresh();h.api.editPolicy(deviceId,'demo');h.api.policyInput('minutes','30');assert.equal(await h.api.savePolicy(deviceId,'demo'),false);
+ assert.match(h.api.render(),/设置保存结果待核对/);assert.doesNotMatch(h.api.render(),/本机已应用/);
+ assert.equal(await h.api.savePolicy(deviceId,'demo'),false);assert.equal(h.calls.length,2);
+});

@@ -701,6 +701,29 @@ test('frame fails closed only on controlled host access codes and cannot send a 
  const h=iframeHarness(),pending=h.ctx.hensemLiveRequest(query),rejected=assert.rejects(pending);h.reply(h.messages[0].data,{error:'Synthetic 403 permission timeout'});await rejected;const again=h.ctx.hensemLiveRequest(query);assert.equal(h.messages.length,2);h.reply(h.messages[1].data,{result:{total:4}});assert.equal((await again).total,4);
 });
 
+test('collector restart requires a scoped instance, current page and explicit management rights', async () => {
+ const instance='ad'.repeat(16);
+ const request={action:'collectorControl',operation:'requestRestart',deviceId:query.platformId,taskId:'demo',expectedRevision:5,restartInstance:instance};
+ const h=load({fetch:async()=>({ok:true,status:200,json:async()=>({ok:true,revision:6})})});
+ for(const patch of [{expectedRevision:-1},{expectedRevision:0.1},{expectedRevision:1e20},{expectedRevision:'1'},
+    {restartInstance:null},{restartInstance:undefined},{restartInstance:[instance]},{restartInstance:instance.toUpperCase()},
+    {deviceId:'invalid'},{taskId:'x/y'},{desiredState:'running'},{command:'noop'}]){
+  assert.throws(()=>h.api.validateCollectorControlRequest({...request,...patch}));
+ }
+ const permissions=['collector_control.view'];
+ const b=bridge(h,{roleAccess:()=>({mode:'assigned',canView:true,permissions})});
+ const send=async(id,page)=>{const evt=b.event(id,request);evt.data.page=page;h.send(evt);await flush()};
+ await send('viewer','collector_control');assert.equal(h.calls.length,0);
+ permissions.push('collector_control.edit');
+ await send('elsewhere','overview');assert.equal(h.calls.length,0);
+ await send('editor','collector_control');assert.equal(h.calls.length,1);
+ assert(h.calls[0].url.endsWith('/api/collector-control'));
+ const {operation,action,...params}=request;
+ assert.deepEqual(JSON.parse(h.calls[0].init.body),{action:'setDesired',desiredState:'running',...params});
+ assert.equal(b.replies.at(-1).data.result.revision,6);
+ b.cleanup();
+});
+
 test('shared Edge readers distinguish session/IP/account denial from action permissions',async()=>{
  const requests=[{action:'portalOperationLogs',country:'印度',filters:{from:'2026-09-01',to:'2026-09-27'},limit:20,offset:0},{action:'collectorControl',operation:'overview'}];
  for(const request of requests)for(const [status,code,expected]of [[401,'unknown','ADMIN_LIVE_SESSION_DENIED'],[403,'ip_denied','ADMIN_LIVE_SESSION_DENIED'],[403,'account_disabled','ADMIN_LIVE_SESSION_DENIED'],[403,'role_denied','ADMIN_LIVE_PERMISSION_DENIED']]){
@@ -862,5 +885,42 @@ test('Panda aggregate coverage denial points to receipt details only for the exa
   const reply=b.replies[0].data;
   assert.equal(reply.error.includes('请到订单列表查看回执和缺单情况'),matched);
   assert.doesNotMatch(JSON.stringify(reply),/PRIVATE_|PANDA_COVERAGE/);assert.equal(h.calls.length,1);b.cleanup();
+ }
+});
+
+test('policy settings are limited to the current task, validated, permission checked and sent once',async()=>{
+ const policy={autoLogin:true,intervalSeconds:1800,notifyGroup:'in_recharge'};
+ const request={action:'collectorControl',operation:'setPolicy',deviceId:query.platformId,taskId:'demo',expectedRevision:5,policy};
+ const h=load({fetch:async()=>({ok:true,status:200,json:async()=>({ok:true,revision:6,policyRevision:1})})});
+ for(const patch of [null,{},[],{...policy,autoLogin:0},{...policy,intervalSeconds:'60'},{...policy,intervalSeconds:60.7},
+  {...policy,intervalSeconds:59},{...policy,intervalSeconds:86401},{...policy,notifyGroup:'@group'},
+  {...policy,notifyGroup:'-10001001'},{...policy,notifyGroup:'1234'},{...policy,notifyGroup:'x/y'},
+  {...policy,password:'x'},{...policy,replay:true}])assert.throws(()=>h.api.validateCollectorControlRequest({...request,policy:patch}));
+ assert.throws(()=>h.api.validateCollectorControlRequest({...request,policyApplied:1}));
+ const permissions=['collector_control.view'];
+ const b=bridge(h,{roleAccess:()=>({mode:'assigned',canView:true,permissions})});
+ const send=async(id,page)=>{const evt=b.event(id,request);evt.data.page=page;h.send(evt);await flush()};
+ await send('viewer','collector_control');assert.equal(h.calls.length,0);
+ permissions.push('collector_control.edit');
+ await send('elsewhere','overview');assert.equal(h.calls.length,0);
+ await send('editor','collector_control');assert.equal(h.calls.length,1);
+ assert(h.calls[0].url.endsWith('/api/collector-control'));
+ const {operation,action,...params}=request;
+ assert.deepEqual(JSON.parse(h.calls[0].init.body),{action:'setDesired',...params});
+ assert.equal(b.replies.at(-1).data.result.policyRevision,1);
+ b.cleanup();
+});
+test('earlier collector services rejecting new target shapes never trigger a simpler intent or write retry',async()=>{
+ const base={action:'collectorControl',deviceId:query.platformId,taskId:'demo',expectedRevision:7};
+ for(const req of [
+   {...base,operation:'requestRestart',restartInstance:'a'.repeat(32)},
+   {...base,operation:'setPolicy',policy:{autoLogin:true,intervalSeconds:1800,notifyGroup:'off'}}
+ ]){
+  const h=load({fetch:async()=>({ok:false,status:400,json:async()=>({ok:false,code:'invalid_request'})})});
+  await assert.rejects(h.api.adminLiveRequest(session,req),/未确认/);
+  assert.equal(h.calls.length,1);
+  const sent=JSON.parse(h.calls[0].init.body);
+  assert.equal(sent.action,'setDesired');
+  assert(sent.restartInstance || sent.policy);
  }
 });

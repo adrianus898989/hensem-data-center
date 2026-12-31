@@ -136,3 +136,33 @@ test('Panda receipt evidence separates confirmed gaps, verified late rows and un
  assert.doesNotMatch(details,/999 笔|panda_created_receipts/);
  assert.equal(h.calls.length,2);
 });
+
+test('intake first click loads only the permitted directory, quick dates and result filters stay local',async()=>{
+ const feeds=[feed(0),feed(1),feed(2),feed(3)];
+ const h=fixture(feeds,q=>response(q,feeds,(id,date)=>day(id,date,
+  id==='f0'&&date==='2026-09-22'?'not_received':id==='f1'?'partial':id==='f2'?'zero_complete':'complete')));
+ assert.match(h.page.render(),/读取平台目录/);
+ const reading=h.c.collectedCoverageQuery();assert.match(h.page.render(),/读取中/);
+ await Promise.all([reading,h.c.collectedCoverageQuery()]);
+ assert.deepEqual(h.calls.map(r=>r.operation),['catalog']);
+ h.c.collectedQuickDays(7);
+ assert.deepEqual([h.page.state.rangeFrom,h.page.state.rangeTo],['2026-09-19','2026-09-25']);
+ assert.equal(h.calls.length,1);assert.doesNotMatch(h.page.render(),/class="intake-summary"/);
+ await h.c.collectedCoverageQuery();
+ assert.equal(h.calls.length,2);
+ const html=h.page.render();
+ for(const [label,n] of [['全部来源',4],['有缺失日期',1],['待核对',2],['未读到结果',0],['全部应核日已完整',2]])assert(html.includes(label+' <strong>'+n+'</strong>'));
+ h.c.collectedSet('status','gaps');assert.match(h.page.render(),/PLATFORM-0/);assert.doesNotMatch(h.page.render(),/PLATFORM-2/);
+ h.c.collectedSet('status','verified');assert.doesNotMatch(h.page.render(),/PLATFORM-0/);assert.match(h.page.render(),/PLATFORM-2/);
+ h.c.collectedSet('status','all');h.c.collectedQuickDays(1);
+ assert.equal(h.page.state.rangeFrom,'2026-09-25');assert.doesNotMatch(h.page.render(),/class="intake-summary"/);assert.equal(h.calls.length,2);
+});
+test('unread sources and confirmed zero stay distinct; shortcuts preserve different local cutoffs',async()=>{
+ const feeds=Array.from({length:9},(_,i)=>feed(i,{defaultEnd:i===1?'2026-09-24':'2026-09-25',timezone:i===1?'America/Sao_Paulo':'Asia/Kolkata'}));
+ const h=fixture(feeds,q=>{if(q.feedIds.includes('f8'))throw Error('unavailable');return response(q,feeds,(id,date)=>day(id,date,'zero_complete'))});
+ await h.c.collectedCoverageQuery();h.c.collectedQuickDays(30);
+ assert.equal(h.page.state.rangeFrom,'2026-08-27');
+ await h.c.collectedCoverageQuery();const html=h.page.render();
+ assert.match(html,/未读到结果 <strong>1/);assert.match(html,/有缺失日期 <strong>0/);assert.match(html,/全部应核日已完整 <strong>8/);
+ assert.equal(h.page.state.coverage.f1.length,29);
+});

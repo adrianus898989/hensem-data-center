@@ -4,6 +4,7 @@ export const DETAIL_CODES = new Set(['ok', 'starting', 'stopped', 'stop_requeste
 const STATES = new Set(['stopped', 'starting', 'running', 'stopping', 'failed', 'blocked', 'external_running']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TASK_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const restartInstance = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 type ObjectValue = Record<string, unknown>;
 type Options = { url: string; publicKey: string; serviceKey: string; proxyKeySha256: string; allowedOrigins: string[]; fetch?: typeof fetch; randomBytes?: (size: number) => Uint8Array };
 class PublicError extends Error { constructor(public status: number, public code: string) { super(code); } }
@@ -11,6 +12,14 @@ const fail = (status: number, code: string): never => { throw new PublicError(st
 const object = (value: unknown): value is ObjectValue => !!value && typeof value === 'object' && !Array.isArray(value);
 function fields(value: ObjectValue, required: string[]) {
   if (Object.keys(value).length !== required.length || required.some(key => !(key in value))) fail(400, 'invalid_request');
+}
+function validPolicy(value: unknown) {
+  if (!object(value)) return false;
+  fields(value, ['autoLogin', 'intervalSeconds', 'notifyGroup']);
+  const { autoLogin, intervalSeconds, notifyGroup } = value;
+  return (autoLogin === null || typeof autoLogin === 'boolean') &&
+    (intervalSeconds === null || Number.isSafeInteger(intervalSeconds) && Number(intervalSeconds) >= 60 && Number(intervalSeconds) <= 86400) &&
+    (notifyGroup === null || typeof notifyGroup === 'string' && /^[A-Za-z0-9_-]{1,48}$/.test(notifyGroup) && !/^-?[0-9]+$/.test(notifyGroup));
 }
 function label(value: unknown) { return typeof value === 'string' && value.trim().length >= 1 && value.length <= 80 && !/[\u0000-\u001f\u007f-\u009f]/.test(value); }
 function version(value: unknown) { return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,39}$/.test(value); }
@@ -113,7 +122,11 @@ export function createCollectorControlHandler(options: Options) {
         const seen = new Set();
         for (const task of body.tasks) {
           if (!object(task)) fail(400, 'invalid_request');
-          fields(task, ['id', 'label', 'observedState', 'pid', 'detailCode']);
+          const restartable = Object.prototype.hasOwnProperty.call(task, 'restartInstance');
+          const ack = Object.prototype.hasOwnProperty.call(task, 'policyApplied');
+          fields(task, ['id', 'label', 'observedState', 'pid', 'detailCode', ...(restartable ? ['restartInstance'] : []), ...(ack ? ['policyApplied'] : [])]);
+          if (ack && (!Number.isSafeInteger(task.policyApplied) || Number(task.policyApplied) < 0)) fail(400, 'invalid_request');
+          if (restartable && (!restartInstance(task.restartInstance) || task.observedState !== 'running' || task.detailCode !== 'ok' || task.pid === null)) fail(400, 'invalid_request');
           if (typeof task.id !== 'string' || !TASK_ID.test(task.id) || seen.has(task.id) || !label(task.label) || typeof task.observedState !== 'string' || !STATES.has(task.observedState) || typeof task.detailCode !== 'string' || !DETAIL_CODES.has(task.detailCode) || !(task.pid === null || (Number.isSafeInteger(task.pid) && Number(task.pid) > 0 && Number(task.pid) <= 2147483647))) fail(400, 'invalid_request');
           seen.add(task.id);
         }
@@ -137,9 +150,29 @@ export function createCollectorControlHandler(options: Options) {
         await rpc('revoke', { p_actor: access.actor, p_device_id: body.deviceId });
         return json({ ok: true });
       }
-      fields(body, ['action', 'deviceId', 'taskId', 'desiredState', 'expectedRevision']);
-      if (!uuid(body.deviceId) || typeof body.taskId !== 'string' || !TASK_ID.test(body.taskId) || typeof body.desiredState !== 'string' || !['running', 'stopped'].includes(body.desiredState) || !Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision) < 0) fail(400, 'invalid_request');
-      const value = await rpc('set_desired', { p_actor: access.actor, p_device_id: body.deviceId, p_task_id: body.taskId, p_desired_state: body.desiredState, p_expected_revision: body.expectedRevision });
+      // One authenticated target-state endpoint. Runtime intent, instance-bound
+      // restart and policy are mutually exclusive, versioned requests.
+      if (action !== 'setDesired') fail(400, 'invalid_request');
+      const restart = Object.prototype.hasOwnProperty.call(body, 'restartInstance');
+      const settings = Object.prototype.hasOwnProperty.call(body, 'policy');
+      const target = settings ? ['policy'] : restart ? ['desiredState', 'restartInstance'] : ['desiredState'];
+      fields(body, ['action', 'deviceId', 'taskId', 'expectedRevision', ...target]);
+      if (!uuid(body.deviceId) || typeof body.taskId !== 'string' || !TASK_ID.test(body.taskId) || !Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision) < 0) fail(400, 'invalid_request');
+      const task = { p_actor: access.actor, p_device_id: body.deviceId, p_task_id: body.taskId, p_expected_revision: body.expectedRevision };
+      if (settings) {
+        if (!validPolicy(body.policy)) fail(400, 'invalid_request');
+        const value = await rpc('set_policy', { ...task, p_policy: body.policy });
+        if (!Number.isSafeInteger(value.revision) || Number(value.revision) < 0 ||
+            !Number.isSafeInteger(value.policyRevision) || Number(value.policyRevision) < 0 ||
+            Number(value.policyRevision) > Number(value.revision)) fail(503, 'service_unavailable');
+        return json({ ok: true, revision: value.revision, policyRevision: value.policyRevision });
+      }
+      if (restart ? body.desiredState !== 'running' || !restartInstance(body.restartInstance)
+                  : body.desiredState !== 'running' && body.desiredState !== 'stopped') fail(400, 'invalid_request');
+      const value = restart
+        ? await rpc('request_restart', { ...task, p_restart_instance: body.restartInstance })
+        : await rpc('set_desired', { ...task, p_desired_state: body.desiredState });
+      if (!Number.isSafeInteger(value.revision) || Number(value.revision) < 0) fail(503, 'service_unavailable');
       return json({ ok: true, revision: value.revision });
     } catch (error) {
       // Never return/log upstream response bodies, Authorization, paths or exception messages.
