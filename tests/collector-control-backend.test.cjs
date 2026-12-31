@@ -86,11 +86,13 @@ function harness() {
     const paired = await call({ action: 'pair', code: created.body.code, agentVersion: '1.0.0' }, null); assert.equal(paired.status, 200);
     return { ...paired.body, code: created.body.code };
   };
-  return { state, request, call, pair };
+  return { state, request, call, pair, handler };
 }
 const item = (id = 'demo', patch = {}) => ({ id, label: 'Harmless demo', observedState: 'stopped', pid: null, detailCode: 'stopped', ...patch });
 const poll = (h, d, tasks = [item()]) => h.call({ action: 'poll', deviceId: d.deviceId, agentVersion: '1.0.0', tasks }, d.token);
 const desired = (h, d, desiredState = 'running', expectedRevision = 0) => h.call({ action: 'setDesired', deviceId: d.deviceId, taskId: 'demo', desiredState, expectedRevision });
+const instance = 'ab0123456789cdef'.repeat(2);
+const restart = (deviceId, patch = {}) => ({ action: 'setDesired', desiredState:'running', deviceId, taskId: 'demo', expectedRevision: 1, restartInstance: instance, ...patch });
 const age = d => db.query("update private.collector_control_devices set last_seen_at=clock_timestamp()-interval '30 seconds' where id=$1", [d.deviceId]);
 const writes = h => h.state.calls.filter(call => call.path.startsWith('/rest/v1/rpc/collector_control_'));
 
@@ -107,6 +109,7 @@ test('legacy allow-all and user metadata cannot grant collector control; assigne
   h.state.role.mode = 'assigned'; h.state.role.permissions = ['collector_control.view'];
   assert.equal((await h.call({ action: 'overview' })).body.canEdit, false);
   assert.equal((await h.call({ action: 'createPairing', name: 'Denied' })).status, 403);
+  assert.equal((await h.call(restart(ACTOR))).status, 403);
   h.state.role.canView = false; assert.equal((await h.call({ action: 'overview' })).status, 403);
 });
 test('assigned collector editors can manage, but removal of the view or edit grant denies the next request', async () => {
@@ -132,11 +135,12 @@ test('Auth loss, inactive/missing/mismatched profiles immediately deny even a pr
 test('device tokens cannot call human endpoints and human JWT cannot poll a device', async () => {
   const h = harness(), d = await h.pair(), before = h.state.calls.length;
   assert.equal((await h.call({ action: 'overview' }, d.token)).status, 401);
+  assert.equal((await h.call(restart(d.deviceId), d.token)).status, 401);
   assert.equal((await h.call({ action: 'poll', deviceId: d.deviceId, agentVersion: '1.0.0', tasks: [] })).status, 401);
   assert.equal(h.state.calls.length, before);
 });
 test('every human action checks trusted proxy, approved application session and current account IP before owner bypass', async () => {
-  const actions = [{ action: 'overview' }, { action: 'createPairing', name: 'Denied' }, { action: 'revokeDevice', deviceId: ACTOR },
+  const actions = [{ action: 'overview' }, { action: 'createPairing', name: 'Denied' }, { action: 'revokeDevice', deviceId: ACTOR }, restart(ACTOR),
     { action: 'setDesired', deviceId: ACTOR, taskId: 'demo', desiredState: 'running', expectedRevision: 0 }];
   for (const action of actions) {
     const h = harness();
@@ -192,6 +196,47 @@ test('registered tasks start stopped; revisions prevent stale controls and no-op
   assert.equal((await desired(h, d, 'stopped', 0)).status, 409);
   assert.equal((await desired(h, d, 'stopped', 1)).body.revision, 2);
   assert.equal((await h.call({ action: 'setDesired', deviceId: d.deviceId, taskId: 'unknown', desiredState: 'running', expectedRevision: 0 })).body.code, 'task_not_found');
+});
+test('a restart is scoped to one opted-in running instance and one revision, even across duplicate clicks', async () => {
+  const h = harness(), d = await h.pair();
+  const current = item('demo', { observedState: 'running', detailCode: 'ok', pid: 44, restartInstance: instance });
+  const other = item('other', { observedState: 'running', detailCode: 'ok', pid: 42 });
+  await poll(h, d, [item(), other]); await desired(h, d);
+  assert.equal((await h.call(restart(d.deviceId))).status, 409);
+  await age(d); assert.equal((await poll(h, d, [current, other])).status, 200);
+  const read = async () => (await h.call({ action: 'overview' })).body.devices[0].tasks.find(t => t.id === 'demo');
+  assert.equal((await read()).restartInstance, instance);
+  assert.equal((await read()).restartPending, false);
+  assert.equal((await h.call(restart(d.deviceId, {restartInstance: 'c'.repeat(32)}))).status, 409);
+  h.state.profile.role = 'admin';
+  const payload = restart(d.deviceId);
+  assert.deepEqual((await h.call(payload)).body, { ok: true, revision: 2 });
+  assert.equal((await h.call(payload)).status, 409);
+  assert.equal((await h.call({ ...payload, expectedRevision: 2 })).status, 409);
+  assert.equal((await read()).restartPending, true);
+  assert.equal(await scalar("select count(*)::int from private.collector_control_audit where action='restart'"), 1);
+  await age(d);
+  assert.deepEqual((await poll(h, d, [current, other])).body.tasks, [
+    { id: 'demo', desiredState: 'running', revision: 2, restartInstance: instance },
+    { id: 'other', desiredState: 'stopped', revision: 0 },
+  ]);
+  await age(d);
+  const next = { ...current, restartInstance: 'f'.repeat(32) };
+  assert.deepEqual((await poll(h, d, [next, other])).body.tasks[0], { id: 'demo', desiredState: 'running', revision: 2 });
+  assert.equal((await read()).restartPending, false);
+});
+test('restart input must identify an exact running process without any arbitrary commands', async () => {
+  const h = harness(), d = await h.pair(), before = writes(h).length;
+  const malformed = ['', null, [instance], instance.toUpperCase(), instance.slice(1), instance + '1', 'z'.repeat(32)];
+  for (const patch of [...malformed.map(restartInstance => ({ restartInstance })), {desiredState:undefined},
+    {desiredState:'stopped'}, {policy:{}}, {command:'noop'}, {pid:1}, {taskId:'../x'}, {expectedRevision:-1},
+    {expectedRevision:Number.MAX_SAFE_INTEGER+1}, {expectedRevision:'1'}, {expectedRevision:0.5}]) {
+    assert.equal((await h.call(restart(d.deviceId, patch))).status, 400);
+  }
+  for (const patch of [...malformed.map(restartInstance => ({ restartInstance })), {pid:null}, {detailCode:'starting'}, {observedState:'stopped'}, {observedState:'external_running'}, {path:'x'}]) {
+    assert.equal((await poll(h, d, [item('demo', {observedState:'running', detailCode:'ok', pid:44, restartInstance:instance, ...patch})])).status, 400);
+  }
+  assert.equal(writes(h).length, before);
 });
 test('removed tasks lose latent start, become unavailable, are excluded from commands and re-add stopped', async () => {
   const h = harness(), d = await h.pair(); await poll(h, d); await desired(h, d); await age(d);
@@ -316,4 +361,129 @@ test('catalog registration refuses ACL, owner or execution-metadata drift on bas
     assert.deepEqual(await catalogMetadata(), meta);
     await db.exec('rollback to savepoint catalog_case');
   }
+});
+
+const inheritPolicy = {autoLogin:null, intervalSeconds:null, notifyGroup:null};
+const policy = {autoLogin:true, intervalSeconds:1800, notifyGroup:'in_recharge'};
+const savePolicy = (d, expectedRevision = 0, value = policy) => ({
+  action:'setDesired', deviceId:d.deviceId, taskId:'demo', expectedRevision, policy:value
+});
+const policyPoll = (h, d, tasks = [item()], agentVersion = '1.2.0') =>
+  h.call({action:'poll', deviceId:d.deviceId, agentVersion, tasks}, d.token);
+
+test('policy preserves task intent, is isolated by task and device, acknowledges only reported settings, and respects old poll contracts', async () => {
+  const h=harness(), d=await h.pair(), other=await h.pair('Another device');
+  const first=await policyPoll(h,d,[item(),item('second')]);
+  assert.deepEqual(first.body.tasks[0],{id:'demo',desiredState:'stopped',revision:0,policy:inheritPolicy,policyRevision:0});
+  assert.deepEqual((await poll(h,other)).body.tasks,[{id:'demo',desiredState:'stopped',revision:0}]);
+  assert.equal((await h.call(savePolicy(d),d.token)).status,401);
+  h.state.profile.role='viewer';h.state.role.permissions=['collector_control.view'];
+  assert.equal((await h.call(savePolicy(d))).status,403);
+  h.state.role.permissions.push('collector_control.edit');
+  const saved=await h.call(savePolicy(d));
+  assert.deepEqual(saved.body,{ok:true,revision:1,policyRevision:1});
+  assert.deepEqual((await h.call(savePolicy(d,1))).body,saved.body);
+  assert.equal((await h.call(savePolicy(d))).status,409);
+  assert.equal((await desired(h,d)).status,409);
+  assert.equal(await scalar("select count(*)::int from private.collector_control_audit where action='policy'"),1);
+  const read=async()=> (await h.call({action:'overview'})).body.devices.find(x=>x.id===d.deviceId).tasks[0];
+  const pending=await read();
+  assert.deepEqual(pending.policy,policy);assert.equal(pending.policyApplied,null);
+  await age(d);
+  const settings=await policyPoll(h,d,[item(),item('second')],'1.2.0-observer');
+  assert.deepEqual(settings.body.tasks[0],{id:'demo',desiredState:'stopped',revision:1,policy,policyRevision:1});
+  assert.deepEqual(settings.body.tasks[1],first.body.tasks[1]);
+  await age(other);assert.deepEqual((await policyPoll(h,other)).body.tasks[0],first.body.tasks[0]);
+  await age(d);assert.equal((await policyPoll(h,d,[item('demo',{policyApplied:1})])).status,200);
+  assert.equal((await read()).policyApplied,1);
+  assert.deepEqual((await h.call(savePolicy(d,1,inheritPolicy))).body,{ok:true,revision:2,policyRevision:2});
+  assert.equal((await read()).policyApplied,1);
+  await age(d);
+  assert.deepEqual((await policyPoll(h,d,[item()],'1.1.0')).body.tasks,[{id:'demo',desiredState:'stopped',revision:2}]);
+  assert.equal((await read()).policyApplied,null);
+  await h.call({action:'revokeDevice',deviceId:d.deviceId});
+  assert.equal((await h.call(savePolicy(d,2))).status,401);
+});
+test('policy is an exact non-secret preference; poll cannot change settings or claim future revisions',async()=>{
+  const h=harness(), d=await h.pair();await policyPoll(h,d);
+  const invalid=[null,{},[],false,{intervalSeconds:60},
+    ...['-1004253666','4578234','',false,'A'.repeat(49),'x y','x/../y','@group','token:bot'].map(notifyGroup=>({...policy,notifyGroup})),
+    ...[{},'false',0,[]].map(autoLogin=>({...policy,autoLogin})),
+    ...['60',false,0,59,-1,60.1,86401,[]].map(intervalSeconds=>({...policy,intervalSeconds})),
+    {...policy,password:'x'}, {...policy,command:'none'}, {...policy,replay:true}];
+  for(const value of invalid){
+    assert.equal((await h.call(savePolicy(d,0,value))).status,400);
+    const raw=await scalar('select public.collector_control_set_policy($1,$2,$3,$4,$5::jsonb)',[ACTOR,d.deviceId,'demo',0,JSON.stringify(value)]);
+    assert.equal(raw.code,'invalid_request');
+  }
+  await age(d);
+  for(const patch of [{policy},{policyRevision:1},...[null,-1,1,'0',[],1.1].map(policyApplied=>({policyApplied}))]){
+    assert.equal((await policyPoll(h,d,[item('demo',patch)])).status,400);
+  }
+  assert.equal((await policyPoll(h,d,[item('demo',{policyApplied:0})],'1.1.0')).status,400);
+  assert.equal((await h.call(savePolicy(d,0,{autoLogin:false,intervalSeconds:60,notifyGroup:'off'}))).status,200);
+  assert.equal((await h.call(savePolicy(d,1,{autoLogin:null,intervalSeconds:86400,notifyGroup:null}))).status,200);
+});
+test('external observer can stage settings but cannot start, stop or restart the external task',async()=>{
+  const h=harness(), d=await h.pair();
+  for(const patch of [{observedState:'external_running'},{detailCode:'external_running'}]){
+    assert.equal((await policyPoll(h,d,[item('demo',patch)])).status,200);
+    assert.equal((await desired(h,d,'running')).status,409);
+    assert.equal((await desired(h,d,'stopped')).status,409);
+    assert.equal((await h.call(restart(d.deviceId,{expectedRevision:0}))).status,409);
+    await age(d);
+  }
+  assert.deepEqual((await h.call(savePolicy(d))).body,{ok:true,revision:1,policyRevision:1});
+});
+test('settings do not disturb a pending restart or advance its version; receipts preserve its instance',async()=>{
+  const h=harness(),d=await h.pair(),running=item('demo',{observedState:'running',pid:700,detailCode:'ok',restartInstance:instance});
+  await policyPoll(h,d,[running]);await desired(h,d);
+  assert.deepEqual((await h.call(savePolicy(d,1))).body,{ok:true,revision:2,policyRevision:1});
+  assert.deepEqual((await h.call(restart(d.deviceId,{expectedRevision:2}))).body,{ok:true,revision:3});
+  assert.equal((await h.call(savePolicy(d,3,inheritPolicy))).status,409);
+  await age(d);
+  assert.deepEqual((await policyPoll(h,d,[{...running,policyApplied:1}])).body.tasks[0],
+    {id:'demo',desiredState:'running',revision:3,policy,policyRevision:1,restartInstance:instance});
+});
+test('incremental SQL replays with the same defaults, ACL and configured settings as the clean installation',async()=>{
+  const h=harness(),d=await h.pair();await policyPoll(h,d);await h.call(savePolicy(d));
+  const current=await scalar('select public.collector_control_overview()');
+  const migration=fs.readFileSync(path.join(root,'supabase/collector-control-restart.sql'),'utf8');
+  assert.equal(migration.split('-- BEGIN restart upgrade.')[1].split('-- END restart upgrade.')[0],sql.split('-- BEGIN restart upgrade.')[1].split('-- END restart upgrade.')[0]);
+  await db.exec(migration.replace(/^begin;$/m,'').replace(/^commit;$/m,''));
+  assert.deepEqual(await scalar('select public.collector_control_overview()'),current);
+});
+
+test('unmodified human gateway forwards exact desired-state variants to authenticated Edge and PostgreSQL once',async()=>{
+  const {serve}=await import('../cloudflare/data-center/worker.mjs');
+  const h=harness(),d=await h.pair();
+  const target='https://data-center.workdesk-hub.workers.dev/hensem-data-center/api/collector-control';
+  const requests=[];
+  const post=async body=>{
+    const result=await serve(new Request(target,{method:'POST',body:JSON.stringify(body),headers:{
+      Authorization:'Bearer '+USER_JWT, Origin:new URL(target).origin,
+      'Content-Type':'application/json','CF-Connecting-IP':CLIENT_IP
+    }}),{PORTAL_PROXY_KEY:PROXY_KEY}, async (url,init)=>{
+      if(url.endsWith('/application-entry-gate'))return Response.json({ok:true,allowed:true});
+      requests.push(JSON.parse(init.body));return h.handler(new Request(url,init));
+    });
+    return {status:result.status,body:await result.json()};
+  };
+  const task=item('demo',{observedState:'running',pid:700,detailCode:'ok',restartInstance:instance});
+  await policyPoll(h,d,[task]);
+  const legacy={action:'setDesired', deviceId:d.deviceId, taskId:'demo', desiredState:'running',expectedRevision:0};
+  const pref=savePolicy(d,1);
+  const renew=restart(d.deviceId,{expectedRevision:2});
+  assert.deepEqual((await post(legacy)).body,{ok:true,revision:1});
+  assert.deepEqual((await post(pref)).body,{ok:true,revision:2,policyRevision:1});
+  assert.deepEqual((await post(renew)).body,{ok:true,revision:3});
+  assert.deepEqual(requests,[legacy,pref,renew]);
+  const before=writes(h).length;
+  for(const forbidden of [{...pref,desiredState:'running'},{...pref,restartInstance:instance},{...renew,policy},
+      {...renew,desiredState:'stopped'},{...pref,command:'none'},{...renew,action:'requestRestart'},{...pref,action:'setPolicy'}]){
+    assert.equal((await post(forbidden)).status,400);
+  }
+  h.state.profile.role='viewer';h.state.role.permissions=['collector_control.view'];
+  assert.equal((await post(pref)).status,403);assert.equal((await post(renew)).status,403);
+  assert.equal(writes(h).length,before);
 });

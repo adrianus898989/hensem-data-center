@@ -2,6 +2,10 @@
 const reportHost = ':is(#liveFilters,.report-filter-host)';
 const withdraw = 'html[data-m8-report-pilot] body.live-admin .withdraw-toolbar';
 
+// Only the original dual datetime controls share this layout. Daily selectors,
+// work orders and payout attempts have separate, date-only controls.
+const clocks = 'html[data-m8-report-pilot] body.live-admin :is(#liveFilters,.withdraw-toolbar) > .live-business-filters:has(> .live-metric-windows):not(:has(.live-metric-basis))';
+
 export const LIGHT_PILOT_REPORT_STYLES = `
 html[data-m8-report-pilot] {
   --rp-ink: #253b48;
@@ -171,6 +175,39 @@ ${withdraw} .withdraw-shortcuts .btn[aria-pressed="true"] {
   ${withdraw} .withdraw-command-row { gap: 6px 8px; }
   ${withdraw} .withdraw-shortcuts { flex-basis: 100%; }
   ${withdraw} :is(.withdraw-shortcuts,.live-actions) .btn { min-height: 34px; height: auto; }
+}
+/* Keep field groups intact when the workspace changes width. On wide screens
+   the native timestamps fit alongside the scope fields, leaving a single
+   action row. Smaller screens keep seconds visible by wrapping date pairs. */
+${clocks} {
+  display: flex; flex-wrap: wrap; gap: 6px 10px;
+}
+html[data-m8-report-pilot] body.live-admin #liveFilters > .live-business-filters:has(> .live-metric-windows):not(:has(.live-metric-basis)) {
+  padding: 9px 12px;
+}
+${clocks} > .live-filter-fields {
+  flex: 1 1 calc(var(--filter-count,4) * 114px); gap: 6px 8px;
+  grid-template-columns: repeat(auto-fit,minmax(min(106px,100%),1fr));
+}
+${clocks} > .live-metric-windows {
+  flex: 1 1 978px; gap: 6px 10px; container: report-times / inline-size;
+}
+${clocks} .live-metric-window {
+  flex: 1 1 426px; gap: 5px 8px;
+}
+${clocks} .live-metric-endpoint { flex: 1 1 209px; }
+${clocks} > :is(.live-date-shortcuts,.live-query-actions) {
+  flex: 1 1 max(275px,calc(50% - 5px));
+}
+${clocks} > :is(.withdraw-command-row,.live-search-row,[data-wg-success-filter]) { flex-basis: 100%; }
+${clocks} .report-filter-scope { flex-wrap: wrap; }
+${clocks} :is(.live-date-shortcuts,.live-query-actions) .btn { padding-inline: 8px; }
+@container report-times (max-width: 425px) {
+  ${clocks} .live-metric-endpoint {
+    display: grid; align-items: center; gap: 5px; flex-basis: 100%;
+    grid-template-columns: minmax(0,1fr) minmax(min(212px,100%),2fr);
+  }
+  ${clocks} .live-metric-endpoint > span { line-height: 1.25; white-space: normal; }
 }
 @media (max-width: 800px) {
   html[data-m8-report-pilot] body.live-admin:has(.withdraw-toolbar) .title-actions > .btn[onclick="liveExport()"] { display: inline-flex; }

@@ -38,7 +38,7 @@ test('entry denial prevents all forwarding, including valid control actions', as
   assert.equal(response.status, 403); assert.equal(calls.length, 1);
 });
 test('proxy rejects device operations and malformed or unrecognized human bodies', async () => {
-  for (const body of [{action:'pair'}, {action:'poll'}, {action:'shell'}, [], null, {action:['overview']}]) {
+  for (const body of [{action:'pair'}, {action:'poll'}, {action:'setPolicy'}, {action:'requestRestart'}, {action:'shell'}, [], null, {action:['overview']}]) {
     const { response, calls } = await run(req(body)); assert.equal(response.status, 400); assert.equal(calls.length, 1);
   }
 });
@@ -47,6 +47,15 @@ test('every supported human action is sent exactly once', async () => {
     const { response, calls } = await run(req({action}), { response: json({ok:false,code:'invalid_request'},400) });
     assert.equal(response.status, 400); assert.equal(calls.length, 2);
   }
+});
+test('restart uses the same protected human proxy and never retries an unconfirmed response', async () => {
+  const request = { action: 'setDesired', desiredState:'running', deviceId: '11111111-1111-4111-8111-111111111111', taskId: 'demo', expectedRevision: 7, restartInstance: 'b'.repeat(32) };
+  const denied = await run(req(request), {allowed:false});
+  assert.equal(denied.response.status, 403); assert.equal(denied.calls.length, 1);
+  const result = await run(req(request), {error:true});
+  assert.equal(result.response.status, 503); assert.equal(result.calls.length, 2);
+  assert.equal(result.calls[1].url, endpoint);
+  assert.deepEqual(JSON.parse(result.calls[1].init.body), request);
 });
 test('method, content type, origin, bearer and bounded input checks fail before proxying', async () => {
   for (const [request,status] of [[req({}, {}, 'GET'),405], [req({}, {'Content-Type':'text/plain'}),415],
@@ -71,4 +80,12 @@ test('ambiguous mutation failures are not retried and upstream cookies are strip
   assert.doesNotMatch(await failed.response.text(),/sensitive/);
   const good = await run(req(),{response:json({ok:true,devices:[],canEdit:true},200,{'Set-Cookie':'untrusted=1'})});
   assert.equal(good.response.headers.get('set-cookie'),null);
+});
+test('settings use the same authorized path without retrying ambiguous writes', async () => {
+  const payload={action:'setDesired',deviceId:'11111111-1111-4111-8111-111111111111',taskId:'demo',expectedRevision:2,
+    policy:{autoLogin:true,intervalSeconds:1800,notifyGroup:'off'}};
+  const denied=await run(req(payload),{allowed:false});assert.equal(denied.response.status,403);assert.equal(denied.calls.length,1);
+  const result=await run(req(payload),{error:true});
+  assert.equal(result.response.status,503);assert.equal(result.calls.length,2);assert.equal(result.calls[1].url,endpoint);
+  assert.deepEqual(JSON.parse(result.calls[1].init.body),payload);
 });
