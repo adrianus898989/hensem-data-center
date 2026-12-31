@@ -372,3 +372,22 @@ test('low disk distinguishes process liveness from waiting for disk, blocks all 
   t.detailCode='external_running';await h.api.refresh();assert.doesNotMatch(h.api.render(),/磁盘不足|等待磁盘空间|1 GiB/);
  }
 });
+
+test('healthy observers stay visible but only exceptions and control conflicts need attention',async()=>{
+ const normal={observedState:'external_running',detailCode:'external_running',desiredState:'stopped',pid:null,restartInstance:null};
+ const data=configured(normal),d=data.devices[0],t=d.tasks[0],h=setup(()=>clone(data));
+ d.tasks.push({...t,id:'newar',label:'新 AR · 自动登录连接未完成'},{...t,id:'ar',observedState:'blocked',detailCode:'low_disk'},
+  {...t,id:'missing',observedState:'stopped'},{...t,id:'conflict',desiredState:'running'});
+ await h.api.refresh();
+ let html=h.api.render();
+ assert.match(html,/登记任务 5　待处理 4/);assert.match(html,/登录需核对/);assert.match(html,/上次状态变化/);
+ assert.doesNotMatch(html,/onclick="collector(?:Restart|Wake|Desired)/);
+ h.api.toggleFilter();
+ assert.match(h.api.render(),/data-review="0" hidden/);
+ for(const warning of ['等待登录','登录待核实','登录回报已过期','']){
+  d.tasks[1].label='新 AR'+(warning?' · '+warning:'');await h.api.refresh();
+  assert.ok(h.api.render().includes('待处理 '+(warning?4:3)));
+ }
+ d.online=false;d.lastSeenAt=new Date(now-600000).toISOString();await h.api.refresh();
+ assert.match(h.api.render(),/待处理 5/);
+});

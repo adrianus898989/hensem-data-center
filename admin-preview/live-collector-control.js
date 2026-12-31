@@ -118,8 +118,13 @@
     '<button type="button" class="btn primary" onclick="collectorSavePolicy('+ids+')"'+(s.busy||s.mutating||stale?' disabled':'')+'>保存设置</button></div></div>';
   }
   const searchKey=(device,task)=>[device.name,task.label,task.id].join(' ').toLowerCase();
-  const needsReview=(device,task)=>!online(device)||external(task)||['blocked','failed','unavailable','external_running'].includes(task.observedState)||
-    task.detailCode==='stop_timeout'||(task.observedState==='stopped'&&task.desiredState==='running');
+  // The observer reports both a state and a detail for existing supervisors.
+  // Diagnostic text affects attention only. Never grant control based on a label.
+  const loginWarning=t=>t.id==='newar'&&t.observedState==='external_running'&&
+    / · (?:自动登录连接未完成|等待登录|登录待核实|登录回报已过期)$/.test(t.label);
+  const needsReview=(device,task)=>!online(device)||unavailable(task)||lowDisk(task)||loginWarning(task)||
+    (external(task)&&(task.observedState!=='external_running'||task.detailCode!=='external_running'||task.desiredState==='running'))||
+    ['blocked','failed'].includes(task.observedState)||task.detailCode==='stop_timeout'||(task.observedState==='stopped'&&task.desiredState==='running');
   const visible=(text,review)=>text.includes(query.trim().toLowerCase())&&(filter==='all'||review);
   function search(input){
    query=input.value.slice(0,80);
@@ -234,7 +239,7 @@
   function render(){
    const disabled=s.busy||s.mutating,editable=canEdit(),last=s.fetchedAt?'<span>本页刷新：'+stamp(s.fetchedAt)+'</span>':'';
    let html='<section class="collector-control" aria-label="采集管理"><div class="collector-intro"><div><h2>本机采集任务</h2><p>每台电脑连接一个运行管理器。任务在原电脑执行，后台显示电脑回报的进程状态。</p></div><button class="btn" type="button" onclick="collectorRefresh()"'+(disabled?' disabled':'')+'>'+(s.busy?'读取中…':'刷新状态')+'</button></div>';
-   html+='<div class="collector-message">可单独启停已托管的程序。仅在线且已在本机允许安全重启的任务提供重启操作。登录状态、最后采集时间和最后入库时间尚未接入，请在报表核对数据。</div>';
+   html+='<div class="collector-message">原程序退出且电脑确认可安全恢复时，才会显示恢复按钮。新 AR 会在任务名旁提示登录异常。进程运行不代表订单已入库，最后采集时间和最后入库时间尚未接入，请在报表核对数据。</div>';
    if(s.error)html+='<div class="collector-error" role="alert">'+escape(s.error)+(s.data?'<p>以下为上次回报，当前状态未确认；刷新成功后才能操作。</p>':'<p>首次使用需要部署采集管理服务，再连接电脑上的运行管理器。</p>')+'</div>';
    if(s.notice)html+='<div class="collector-notice" role="status">'+escape(s.notice)+'</div>';
    if(s.data&&options.canEdit())html+='<form class="collector-pair" onsubmit="return false" onkeydown="collectorPair(event)"><label>新电脑名称<input id="collectorComputerName" maxlength="80" autocomplete="off" value="'+escape(s.name)+'" oninput="collectorName(this.value)" placeholder="例如：采集电脑 A"'+(!editable||s.mutating?' disabled':'')+'></label><button class="btn primary" type="button" onclick="collectorPair()"'+(!editable||disabled?' disabled':'')+'>生成配对码</button><span>任务的PY路径和启动参数在该电脑本地登记。</span></form>';
@@ -275,13 +280,13 @@
       const key=searchKey(device,task),review=!device.revokedAt&&needsReview(device,task);
       const show=visible(key,review);
       if(show)count++;
-      const status=(s.error||!connected?'上次 · ':'')+(disk?'磁盘不足':monitor&&task.observedState==='stopped'?'未见原进程':monitor&&task.observedState==='blocked'?'进程待核实':states[task.observedState]);
+      const status=(s.error||!connected?'上次 · ':'')+(disk?'磁盘不足':loginWarning(task)?'登录需核对':monitor&&task.observedState==='stopped'?'未见原进程':monitor&&task.observedState==='blocked'?'进程待核实':states[task.observedState]);
       const tone=!connected||s.error?'':review?'is-attention':task.observedState==='running'?'is-online':'';
       const why=detailLabels[task.detailCode]??'请在本机管理器核对任务状态';
       html+='<section class="collector-card" data-collector-key="'+escape(key)+'" data-review="'+Number(review)+'"'+(show?'':' hidden')+'>'
        +'<div class="collector-card-heading"><strong>'+escape(task.label)+'</strong><span class="collector-badge '+tone+'">'+status+'</span></div>'
        +'<small>'+escape(task.id)+(task.pid?' · PID '+task.pid:'')+'</small>'
-       +'<small>状态更新　'+stamp(task.updatedAt)+'</small>'
+       +'<small>上次状态变化　'+stamp(task.updatedAt)+'</small>'
        +(disk?'<small>'+(s.error||!connected?'上次回报 · ':'')+(task.pid?'进程仍在':'进程状态待核实')+'，采集等待磁盘空间。</small>':monitor?mayWake||waking?'<small>原守护程序仅在确认进程已退出时尝试恢复。</small>':'<small>外部程序仅监测，不能在此启停或重启。</small>':'<small>计划'+(task.desiredState==='running'?'运行':'停止')+(pending?' · 等待电脑执行 / 核对':'')+(why?' · '+escape(why):'')+'</small>')
        +policyInfo(task,connected)
        +'<div class="collector-task-actions">'+(monitor?recover:'<button class="btn primary" type="button" onclick="collectorDesired('+ids+',\'running\')"'+(blocked||task.desiredState==='running'?' disabled':'')+'>运行</button>'
