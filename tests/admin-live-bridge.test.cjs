@@ -888,6 +888,20 @@ test('Panda aggregate coverage denial points to receipt details only for the exa
  }
 });
 
+test('NEWAR bridge permits only ten-minute cadence and local or disabled notifications',()=>{
+ const h=load();
+ const validate=(intervalSeconds,notifyGroup,taskId='newar')=>h.api.validateCollectorControlRequest({
+  action:'collectorControl',operation:'setPolicy',deviceId:query.platformId,taskId,expectedRevision:5,
+  policy:{autoLogin:null,intervalSeconds,notifyGroup}});
+ for(const seconds of [60,599,601,1807,86399])assert.throws(()=>validate(seconds,null));
+ for(const alias of ['alias','OFF','off_1'])assert.throws(()=>validate(600,alias));
+ for(const seconds of [null,600,1800,86400])for(const group of [null,'off']){
+  const {policy}=validate(seconds,group);
+  assert.equal(policy.intervalSeconds,seconds);assert.equal(policy.notifyGroup,group);
+ }
+ assert.equal(validate(1807,'in_recharge','ar').policy.intervalSeconds,1807);
+ assert.equal(h.calls.length,0);
+});
 test('policy settings are limited to the current task, validated, permission checked and sent once',async()=>{
  const policy={autoLogin:true,intervalSeconds:1800,notifyGroup:'in_recharge'};
  const request={action:'collectorControl',operation:'setPolicy',deviceId:query.platformId,taskId:'demo',expectedRevision:5,policy};

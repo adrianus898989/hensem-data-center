@@ -17,6 +17,14 @@
  const external=t=>lowDisk(t)||t.observedState==='external_running'||t.detailCode==='external_running';
  const unavailable=t=>t.observedState==='unavailable'||t.detailCode==='unavailable';
  const policyAvailable=t=>!!t&&validPolicy(t.policy)&&revision(t.policyRevision);
+ // The manager version describes capability only. Application requires a matching task receipt.
+ function newarReady(device,task){
+  if(task.id!=='newar'||!/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(device.agentVersion))return false;
+  const [major,minor,patch]=device.agentVersion.split('.').map(Number);
+  return major>1||major===1&&(minor>2||minor===2&&patch>=5);
+ }
+ const newarInterval='10 至 1440 分钟，须为 10 分钟的倍数。留空沿用本机。';
+ const newarNotifications='停发包括个人提醒和实时告警。停发或恢复需等下次有序启动。';
  const states={stopped:'已停止',starting:'启动中',running:'进程运行中',stopping:'正在请求停止',failed:'启动或运行失败',blocked:'需要处理',external_running:'已有外部进程',unavailable:'本机未注册'};
  const detailLabels={ok:'',starting:'等待进程启动',stopped:'已停止',stop_requested:'正在请求停止',spawn_failed:'启动失败，请检查本机配置',exited:'进程已退出',restart_backoff:'等待重试',restart_limit:'重复失败，已暂停重启',stop_timeout:'进程尚未退出，未强制结束',local_lock:'本机任务锁被占用，请核对旧进程',external_running:'请先核对手动启动的旧进程',unavailable:'本机暂无法确认任务，请检查配置与进程权限',config_invalid:'请检查本机任务配置',manager_restarted:'管理器已重启，正在核对进程',orphaned_process:'进程归属需在本机核对',auth_unavailable:'管理器连接凭据不可用',network_unavailable:'管理器连接异常'};
  function validateOverview(value){
@@ -57,14 +65,16 @@
    draft={device:deviceId,id,revision:t.revision,policyRevision:t.policyRevision,error:'',
     login:p.autoLogin===null?'keep':p.autoLogin?'yes':'no',
     minutes:p.intervalSeconds===null?'':String(Math.floor(p.intervalSeconds/60)),
-    seconds:p.intervalSeconds===null?'':String(p.intervalSeconds%60),
-    route:p.notifyGroup===null?'keep':p.notifyGroup==='off'?'off':'alias',
+    seconds:p.intervalSeconds===null||id==='newar'&&p.intervalSeconds%60===0?'':String(p.intervalSeconds%60),
+    route:p.notifyGroup===null?'keep':p.notifyGroup==='off'?'off':id==='newar'?'':'alias',
     group:p.notifyGroup&&p.notifyGroup!=='off'?p.notifyGroup:''};
    changed();return true;
   }
   function policyInput(key,value){
    if(!draft||!active()||!canEdit()||s.mutating||typeof value!=='string'||!['login','minutes','seconds','route','group'].includes(key))return;
    draft[key]=value;draft.error='';
+   // Do not round a legacy interval silently when the editor no longer exposes seconds.
+   if(draft.id==='newar'&&key==='minutes')draft.seconds='';
    if(key==='route')changed();
   }
   function cancelPolicy(){if(!s.mutating){draft=null;changed()}}
@@ -74,8 +84,10 @@
    const t=policyTarget(deviceId,id);
    function reject(text){d.error=text;changed();return false}
    if(!t||d.revision!==t.revision||d.policyRevision!==t.policyRevision)return reject('任务已更新，请重新打开设置。');
+   if(id==='newar'&&!['keep','off'].includes(d.route))return reject('新 AR 仅支持沿用本机或停发全部通知。');
    if(!['keep','yes','no'].includes(d.login)||!['keep','off','alias'].includes(d.route))return reject('请选择有效的登录和通知选项。');
    const m=d.minutes.trim(),n=d.seconds.trim();
+   if(id==='newar'&&(n||m&&(!/^\d{1,4}$/.test(m)||Number(m)<10||Number(m)>1440||Number(m)%10)))return reject(newarInterval);
    if(!/^\d{0,4}$/.test(m)||!/^\d{0,2}$/.test(n)||Number(n)>59)return reject('分钟和秒请填写整数，秒数范围为 0 到 59。');
    const seconds=m||n?Number(m)*60+Number(n):null;
    if(seconds!==null&&(seconds<60||seconds>86400))return reject('采集间隔为 1 到 1440 分钟，留空沿用本机。');
@@ -86,33 +98,51 @@
    const ok=await mutate('setPolicy',{deviceId,taskId:id,expectedRevision:d.revision,policy},result=>{
     if(result.revision!==d.revision+1||result.policyRevision!==d.policyRevision+1)throw Error('设置保存结果待核对，请刷新后确认。');
     t.policy=policy;t.policyRevision=result.policyRevision;t.revision=result.revision;
+    if(id==='newar')t.policyApplied=null;
     draft=null;s.notice=t.label+' 的运行设置已保存。是否生效请查看任务回执。';
    });
    if(ok)await refresh();return ok;
   }
-  function policyInfo(t,connected){
+  function policyStatus(t,connected,ready){
+   const {intervalSeconds,notifyGroup}=t.policy;
+   if(t.id==='newar'&&(intervalSeconds!==null&&intervalSeconds%600!==0||![null,'off'].includes(notifyGroup)))return '原设置不兼容，请重设';
+   if(ready){
+    if(!t.policyRevision)return '本机默认';
+    if(t.policyApplied!==t.policyRevision)return '已保存 · 待本机回执';
+    if(!t.pid||!['running','external_running'].includes(t.observedState))return '上次回报已应用';
+   }
+   if(t.policyApplied==null)return t.policyRevision?'已保存 · 尚未接入':'尚未接入';
+   if(t.policyApplied!==t.policyRevision)return '已保存 · 待生效';
+   return connected&&!s.error?'本机已应用':'上次回报已应用';
+  }
+  function policyInfo(t,connected,ready){
    if(!policyAvailable(t))return '';
    const p=t.policy,seconds=p.intervalSeconds;
    const period=seconds===null?'本机':Math.floor(seconds/60)+' 分'+(seconds%60?' '+seconds%60+' 秒':'');
-   const status=t.policyApplied==null?(t.policyRevision?'已保存 · 尚未接入':'尚未接入'):t.policyApplied===t.policyRevision?
-    (connected&&!s.error?'本机已应用':'上次回报已应用'):'已保存 · 待生效';
+   const status=policyStatus(t,connected,ready);
    const configured=p.autoLogin!==null||seconds!==null||p.notifyGroup!==null;
-   return '<small class="collector-policy-status">运行设置 · '+status+'</small><small>'+(configured?
+   return '<small class="collector-policy-status">运行设置 · '+status+'</small><small>'+(t.id==='newar'&&t.policyRevision?'目标 · ':'')+(configured?
     '自动登录 '+(p.autoLogin===null?'本机':p.autoLogin?'开':'关')+'　间隔 '+period+'　群通知 '+(p.notifyGroup===null?'本机':p.notifyGroup==='off'?'停发':escape(p.notifyGroup)):
     '自动登录、采集频率、群通知均沿用本机')+'</small>';
   }
-  function policyEditor(t,ids){
-   const d=draft;
+  function policyEditor(t,ids,ready){
+   const d=draft,newar=t.id==='newar';
    const stale=d.revision!==t.revision||d.policyRevision!==t.policyRevision||t.restartPending;
    const select=(key,items)=>'<select id="collectorPolicy-'+key+'" onchange="collectorPolicyInput(\''+key+'\',this.value)">'+items.map(([v,name])=>'<option value="'+v+'"'+(d[key]===v?' selected':'')+'>'+name+'</option>').join('')+'</select>';
    const input=(key,placeholder,length)=>'<input type="text" id="collectorPolicy-'+key+'" autocomplete="off" spellcheck="false" maxlength="'+length+'"'+(key==='group'?'':' inputmode="numeric"')+' placeholder="'+placeholder+'" value="'+escape(d[key])+'" oninput="collectorPolicyInput(\''+key+'\',this.value)">';
    return '<div class="collector-policy" role="group" aria-label="运行设置">'+
     '<label>自动登录'+select('login',[['keep','沿用本机'],['yes','开启'],['no','关闭']])+'</label>'+
+    (newar?
+     '<label>普通订单采集间隔（分钟）'+input('minutes','沿用本机',4)+'</label>'+
+     '<small>'+newarInterval+'</small>'+
+     (d.seconds?'<small role="alert">原间隔含秒数，请重填分钟或清空。</small>':'')+
+     '<label>群通知'+select('route',[...(d.route===''?[['','原群别名不支持，请重选']]:[]),['keep','沿用本机'],['off','停发全部通知']])+'</label>'+
+     '<small>'+newarNotifications+'</small>':
     '<div class="collector-interval"><label>采集间隔（分）'+input('minutes','沿用本机',4)+'</label><label>秒'+input('seconds','0',2)+'</label></div>'+
     '<small>间隔 1 到 1440 分钟，两项都留空可沿用本机。</small>'+
     '<label>群通知'+select('route',[['keep','沿用本机'],['off','停发'],['alias','指定已登记的群']])+'</label>'+
-    (d.route==='alias'?'<label>群别名'+input('group','本机登记的别名，请勿输入群号或密钥',48)+'</label>':'')+
-    '<small>登录使用本机已有账号。保存不重启程序，也不补发历史消息。'+(t.policyApplied==null?'此程序尚未接入设置，当前仅能预存。':'请以本机回执为准。')+'</small>'+
+    (d.route==='alias'?'<label>群别名'+input('group','本机登记的别名，请勿输入群号或密钥',48)+'</label>':''))+
+    '<small>登录使用本机已有账号。保存不重启程序，也不补发历史消息。'+(!ready&&t.policyApplied==null?'此程序尚未接入设置，当前仅能预存。':'请以本机回执为准。')+'</small>'+
     (stale||d.error?'<small role="alert">'+(stale?'任务已更新，请取消后重新打开设置。':escape(d.error))+'</small>':'')+
     '<div><button type="button" class="btn" onclick="collectorCancelPolicy()"'+(s.mutating?' disabled':'')+'>取消</button>'+
     '<button type="button" class="btn primary" onclick="collectorSavePolicy('+ids+')"'+(s.busy||s.mutating||stale?' disabled':'')+'>保存设置</button></div></div>';
@@ -264,6 +294,7 @@
      let count=0;
      html+='<div class="collector-grid">';
      for(const task of device.tasks){
+      const ready=newarReady(device,task);
       const monitor=external(task),blocked=disabled||!editable||!!device.revokedAt||monitor||unavailable(task);
       const editing=editable&&draft?.device===device.id&&draft.id===task.id&&!device.revokedAt&&policyAvailable(task);
       const settings=editable&&policyAvailable(task)&&!device.revokedAt&&!unavailable(task);
@@ -288,11 +319,11 @@
        +'<small>'+escape(task.id)+(task.pid?' · PID '+task.pid:'')+'</small>'
        +'<small>上次状态变化　'+stamp(task.updatedAt)+'</small>'
        +(disk?'<small>'+(s.error||!connected?'上次回报 · ':'')+(task.pid?'进程仍在':'进程状态待核实')+'，采集等待磁盘空间。</small>':monitor?mayWake||waking?'<small>原守护程序仅在确认进程已退出时尝试恢复。</small>':'<small>外部程序仅监测，不能在此启停或重启。</small>':'<small>计划'+(task.desiredState==='running'?'运行':'停止')+(pending?' · 等待电脑执行 / 核对':'')+(why?' · '+escape(why):'')+'</small>')
-       +policyInfo(task,connected)
+       +policyInfo(task,connected,ready)
        +'<div class="collector-task-actions">'+(monitor?recover:'<button class="btn primary" type="button" onclick="collectorDesired('+ids+',\'running\')"'+(blocked||task.desiredState==='running'?' disabled':'')+'>运行</button>'
        +reboot+'<button class="btn" type="button" onclick="collectorDesired('+ids+',\'stopped\')"'+(blocked||task.desiredState==='stopped'?' disabled':'')+'>停止任务</button>')
        +(settings&&!editing?'<button class="btn" type="button" onclick="collectorEditPolicy('+ids+')"'+(disabled||task.restartPending?' disabled':'')+'>运行设置</button>':'')+'</div>'
-       +(editing?policyEditor(task,ids):'');
+       +(editing?policyEditor(task,ids,ready):'');
       if(confirmWake)html+='<div class="collector-confirm" role="group" aria-label="确认单独恢复"><span>请确认仅请求恢复 '+escape(device.name)+' 上的 <strong>'+escape(task.label)+'</strong>。原守护程序只在确认进程已退出时尝试恢复，不会停止正在运行的进程。登记请求后还需核对新入库记录。</span><button type="button" class="btn" onclick="collectorCancelRestart()">取消</button><button type="button" class="btn primary" onclick="collectorWake('+ids+',true)"'+(disabled?' disabled':'')+'>确认恢复</button></div>';
       if(confirm)html+='<div class="collector-confirm" role="group" aria-label="确认重启"><span>重启 '+escape(device.name)+' 上的 <strong>'+escape(task.label)+'</strong>（PID '+task.pid+'）？该程序负责的所有平台都会短暂停采。旧进程退出后才会再启动。</span><button class="btn" onclick="collectorCancelRestart()">取消</button><button class="btn primary" onclick="collectorRestart('+ids+',true)"'+(disabled?' disabled':'')+'>确认重启</button></div>';
       html+='</section>';
