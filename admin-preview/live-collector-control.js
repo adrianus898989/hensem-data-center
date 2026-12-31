@@ -13,7 +13,8 @@
    (p.autoLogin===null||typeof p.autoLogin==='boolean')&&
    (p.intervalSeconds===null||Number.isInteger(p.intervalSeconds)&&p.intervalSeconds>=60&&p.intervalSeconds<=86400)&&
    (p.notifyGroup===null||alias(p.notifyGroup));
- const external=t=>t.observedState==='external_running'||t.detailCode==='external_running';
+ const lowDisk=t=>t.detailCode==='low_disk';
+ const external=t=>lowDisk(t)||t.observedState==='external_running'||t.detailCode==='external_running';
  const unavailable=t=>t.observedState==='unavailable'||t.detailCode==='unavailable';
  const policyAvailable=t=>!!t&&validPolicy(t.policy)&&revision(t.policyRevision);
  const states={stopped:'已停止',starting:'启动中',running:'进程运行中',stopping:'正在请求停止',failed:'启动或运行失败',blocked:'需要处理',external_running:'已有外部进程',unavailable:'本机未注册'};
@@ -117,7 +118,7 @@
     '<button type="button" class="btn primary" onclick="collectorSavePolicy('+ids+')"'+(s.busy||s.mutating||stale?' disabled':'')+'>保存设置</button></div></div>';
   }
   const searchKey=(device,task)=>[device.name,task.label,task.id].join(' ').toLowerCase();
-  const needsReview=(device,task)=>!online(device)||['blocked','failed','unavailable','external_running'].includes(task.observedState)||
+  const needsReview=(device,task)=>!online(device)||external(task)||['blocked','failed','unavailable','external_running'].includes(task.observedState)||
     task.detailCode==='stop_timeout'||(task.observedState==='stopped'&&task.desiredState==='running');
   const visible=(text,review)=>text.includes(query.trim().toLowerCase())&&(filter==='all'||review);
   function search(input){
@@ -136,8 +137,34 @@
      task.observedState==='running'&&task.detailCode==='ok'&&task.pid>0&&
      instance(task.restartInstance)&&task.restartPending===false&&task.revision<Number.MAX_SAFE_INTEGER;
   }
+  function wakeable(device,task){
+   return !!device&&!!task&&online(device)&&task.observedState==='stopped'&&task.pid===null&&
+    task.detailCode==='external_running'&&instance(task.wakeInstance)&&!task.restartPending&&
+    (task.wakePending===false||task.wakePending===undefined)&&task.revision<Number.MAX_SAFE_INTEGER;
+  }
+  function matchesWake(device,task){
+   return selected?.kind==='wake'&&selected.device===device.id&&selected.task===task.id&&
+    selected.revision===task.revision&&selected.instance===task.wakeInstance&&selected.until>Date.now();
+  }
+  async function wake(deviceId,id,confirm=false){
+   if(!active()||!canEdit()||s.busy||s.mutating)return false;
+   const device=s.data?.devices.find(d=>d.id===deviceId),task=device?.tasks.find(t=>t.id===id);
+   if(!wakeable(device,task)){cancelRestart();return false}
+   if(!confirm){
+    selected={kind:'wake',device:deviceId,task:id,revision:task.revision,instance:task.wakeInstance,until:Date.now()+45000};
+    s.notice='';changed();return false;
+   }
+   if(confirm!==true||!matchesWake(device,task)){selected=null;s.notice='任务已变化或确认已过期，请重新核对。';changed();return false}
+   selected=null;
+   const ok=await mutate('requestWake',{deviceId,taskId:id,expectedRevision:task.revision,wakeInstance:task.wakeInstance},result=>{
+    if(result.revision!==task.revision+1)throw Error('恢复请求尚未确认，请刷新核对，不要重复提交');
+    task.wakePending=true;task.wakeInstance=null;task.revision=result.revision;
+    s.notice=task.label+' 的恢复请求已登记。请核对电脑回报和新入库记录。';
+   });
+   if(ok)await refresh();return ok;
+  }
   function matches(device,task){
-   return selected&&selected.device===device.id&&selected.task===task.id&&selected.pid===task.pid&&
+   return selected&&selected.kind!=='wake'&&selected.device===device.id&&selected.task===task.id&&selected.pid===task.pid&&
     selected.revision===task.revision&&selected.instance===task.restartInstance&&selected.until>Date.now();
   }
   function cancelRestart(){selected=null;changed();}
@@ -226,6 +253,7 @@
     html+='</div>';
     if(s.confirmRevoke===device.id)html+='<p class="collector-message">撤销后停止接收指令，已运行的进程不会被自动关闭。<button class="link" onclick="collectorCancelRevoke()">取消</button></p>';
     if(!connected&&!device.revokedAt)html+='<p class="collector-message">电脑离线、休眠或管理器未运行时，指令需等待恢复连接；下方实际状态仅为最后一次回报。</p>';
+    if(!device.revokedAt&&device.tasks.some(lowDisk))html+='<div class="collector-error" role="alert">'+(connected&&!s.error?'':'上次回报 · ')+'采集机可用磁盘空间不足 1 GiB。请先在原机释放空间，再核对受影响任务的新入库记录。</div>';
     if(!device.tasks.length)html+='<p class="collector-empty">电脑尚未上报任务。请在该电脑的管理器中登记任务。</p>';
     else{
      let count=0;
@@ -237,24 +265,30 @@
       const pending=task.desiredState==='running'?!['running','external_running'].includes(task.observedState):task.observedState!=='stopped';
       const ids="'"+device.id+"','"+task.id+"'";
       const allow=editable&&restartable(device,task),confirm=allow&&matches(device,task);
+      const mayWake=editable&&wakeable(device,task),confirmWake=mayWake&&matchesWake(device,task);
+      const disk=lowDisk(task);
+      const waking=monitor&&!disk&&task.wakePending===true;
+      const recover=waking?'<small>恢复请求待领取</small>':mayWake?
+       '<button class="btn primary" type="button" onclick="collectorWake('+ids+')"'+(disabled||confirmWake?' disabled':'')+'>单独恢复</button>':'';
       const reboot=task.restartPending?'<small>重启待执行</small>':allow?
        '<button class="btn" type="button" onclick="collectorRestart('+ids+')"'+(blocked||confirm?' disabled':'')+'>重启</button>':'';
       const key=searchKey(device,task),review=!device.revokedAt&&needsReview(device,task);
       const show=visible(key,review);
       if(show)count++;
-      const status=(s.error||!connected?'上次 · ':'')+(monitor&&task.observedState==='stopped'?'未见原进程':monitor&&task.observedState==='blocked'?'进程待核实':states[task.observedState]);
+      const status=(s.error||!connected?'上次 · ':'')+(disk?'磁盘不足':monitor&&task.observedState==='stopped'?'未见原进程':monitor&&task.observedState==='blocked'?'进程待核实':states[task.observedState]);
       const tone=!connected||s.error?'':review?'is-attention':task.observedState==='running'?'is-online':'';
       const why=detailLabels[task.detailCode]??'请在本机管理器核对任务状态';
       html+='<section class="collector-card" data-collector-key="'+escape(key)+'" data-review="'+Number(review)+'"'+(show?'':' hidden')+'>'
        +'<div class="collector-card-heading"><strong>'+escape(task.label)+'</strong><span class="collector-badge '+tone+'">'+status+'</span></div>'
        +'<small>'+escape(task.id)+(task.pid?' · PID '+task.pid:'')+'</small>'
        +'<small>状态更新　'+stamp(task.updatedAt)+'</small>'
-       +(monitor?'<small>外部程序仅监测，不能在此启停或重启。</small>':'<small>计划'+(task.desiredState==='running'?'运行':'停止')+(pending?' · 等待电脑执行 / 核对':'')+(why?' · '+escape(why):'')+'</small>')
+       +(disk?'<small>'+(s.error||!connected?'上次回报 · ':'')+(task.pid?'进程仍在':'进程状态待核实')+'，采集等待磁盘空间。</small>':monitor?mayWake||waking?'<small>原守护程序仅在确认进程已退出时尝试恢复。</small>':'<small>外部程序仅监测，不能在此启停或重启。</small>':'<small>计划'+(task.desiredState==='running'?'运行':'停止')+(pending?' · 等待电脑执行 / 核对':'')+(why?' · '+escape(why):'')+'</small>')
        +policyInfo(task,connected)
-       +'<div class="collector-task-actions">'+(monitor?'':'<button class="btn primary" type="button" onclick="collectorDesired('+ids+',\'running\')"'+(blocked||task.desiredState==='running'?' disabled':'')+'>运行</button>'
+       +'<div class="collector-task-actions">'+(monitor?recover:'<button class="btn primary" type="button" onclick="collectorDesired('+ids+',\'running\')"'+(blocked||task.desiredState==='running'?' disabled':'')+'>运行</button>'
        +reboot+'<button class="btn" type="button" onclick="collectorDesired('+ids+',\'stopped\')"'+(blocked||task.desiredState==='stopped'?' disabled':'')+'>停止任务</button>')
        +(settings&&!editing?'<button class="btn" type="button" onclick="collectorEditPolicy('+ids+')"'+(disabled||task.restartPending?' disabled':'')+'>运行设置</button>':'')+'</div>'
        +(editing?policyEditor(task,ids):'');
+      if(confirmWake)html+='<div class="collector-confirm" role="group" aria-label="确认单独恢复"><span>请确认仅请求恢复 '+escape(device.name)+' 上的 <strong>'+escape(task.label)+'</strong>。原守护程序只在确认进程已退出时尝试恢复，不会停止正在运行的进程。登记请求后还需核对新入库记录。</span><button type="button" class="btn" onclick="collectorCancelRestart()">取消</button><button type="button" class="btn primary" onclick="collectorWake('+ids+',true)"'+(disabled?' disabled':'')+'>确认恢复</button></div>';
       if(confirm)html+='<div class="collector-confirm" role="group" aria-label="确认重启"><span>重启 '+escape(device.name)+' 上的 <strong>'+escape(task.label)+'</strong>（PID '+task.pid+'）？该程序负责的所有平台都会短暂停采。旧进程退出后才会再启动。</span><button class="btn" onclick="collectorCancelRestart()">取消</button><button class="btn primary" onclick="collectorRestart('+ids+',true)"'+(disabled?' disabled':'')+'>确认重启</button></div>';
       html+='</section>';
      }
@@ -264,7 +298,7 @@
    }
    return html+'<p class="collector-footnote">'+last+'<span>页面停留时每15秒刷新。时间按当前浏览器时区显示。</span></p></section>';
   }
-  return {render,refresh,pair,desired,editPolicy,policyInput,savePolicy,cancelPolicy,search,toggleFilter,restart,cancelRestart,revoke,setName:value=>{s.name=String(value).slice(0,80)},cancelRevoke:()=>{s.confirmRevoke='';changed()},activate(){if(!started){started=true;void refresh()}},dispose(){disposed=true;root.clearTimeout(timer);s.pairing=null;selected=null;draft=null},snapshot:()=>({...s,pairing:s.pairing?{expiresAt:s.pairing.expiresAt}:null})};
+  return {render,refresh,pair,desired,editPolicy,policyInput,savePolicy,cancelPolicy,search,toggleFilter,wake,restart,cancelRestart,revoke,setName:value=>{s.name=String(value).slice(0,80)},cancelRevoke:()=>{s.confirmRevoke='';changed()},activate(){if(!started){started=true;void refresh()}},dispose(){disposed=true;root.clearTimeout(timer);s.pairing=null;selected=null;draft=null},snapshot:()=>({...s,pairing:s.pairing?{expiresAt:s.pairing.expiresAt}:null})};
  }
  root.HensemCollectorControl={create,validateOverview};
 })(typeof window==='undefined'?globalThis:window);

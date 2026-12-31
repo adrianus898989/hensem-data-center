@@ -924,3 +924,22 @@ test('earlier collector services rejecting new target shapes never trigger a sim
   assert(sent.restartInstance || sent.policy);
  }
 });
+test('wake targets the exact offline instance using setDesired and never retries after rejection',async()=>{
+ const request={action:'collectorControl',operation:'requestWake',deviceId:query.platformId,taskId:'demo',expectedRevision:7,wakeInstance:'e'.repeat(32)};
+ const h=load({fetch:async()=>({ok:false,status:400,json:async()=>({ok:false,code:'invalid_request'})})});
+ for(const patch of [{wakeInstance:undefined},{wakeInstance:null},{wakeInstance:'g'.repeat(32)},{wakeInstance:[]},
+    {desiredState:'running'},{expectedRevision:'7'},{policy:{}},{restartInstance:'f'.repeat(32)}]){
+  assert.throws(()=>h.api.validateCollectorControlRequest({...request,...patch}));
+ }
+ const permissions=['collector_control.view'];
+ const b=bridge(h,{roleAccess:()=>({mode:'assigned',canView:true,permissions})});
+ const send=async(id,page)=>{const evt=b.event(id,request);evt.data.page=page;h.send(evt);await flush()};
+ await send('viewer','collector_control');assert.equal(h.calls.length,0);
+ permissions.push('collector_control.edit');
+ await send('elsewhere','overview');assert.equal(h.calls.length,0);
+ await send('editor','collector_control');assert.equal(h.calls.length,1);
+ const {operation,action,...rest}=request;
+ assert.deepEqual(JSON.parse(h.calls[0].init.body),{action:'setDesired',desiredState:'running',...rest});
+ assert.match(b.replies.at(-1).data.error,/未确认/);
+ b.cleanup();
+});

@@ -118,6 +118,7 @@
  window.collectorPolicyInput=(key,value)=>collectorControl?.policyInput(key,value);
  window.collectorSavePolicy=(deviceId,taskId)=>collectorControl?.savePolicy(deviceId,taskId);
  window.collectorCancelPolicy=()=>collectorControl?.cancelPolicy();
+ window.collectorWake=(deviceId,taskId,confirm)=>collectorControl?.wake(deviceId,taskId,confirm);
  window.collectorRestart=(deviceId,taskId,confirm)=>collectorControl?.restart(deviceId,taskId,confirm);window.collectorCancelRestart=()=>collectorControl?.cancelRestart();
  window.collectorRefresh=()=>collectorControl?.refresh();window.collectorName=value=>collectorControl?.setName(value);window.collectorPair=event=>collectorControl?.pair(event);window.collectorDesired=(deviceId,taskId,desiredState)=>collectorControl?.desired(deviceId,taskId,desiredState);window.collectorRevoke=deviceId=>collectorControl?.revoke(deviceId);window.collectorCancelRevoke=()=>collectorControl?.cancelRevoke();
  window.hensemCurrentAdminPage=()=>state.page;
