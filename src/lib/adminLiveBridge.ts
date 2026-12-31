@@ -13,7 +13,7 @@ export const PREPARED_AGGREGATE_PAGES = new Set(["overview","collection","payout
 const actions = ["memberDaily","catalog","syncHealth","intakeCoverage","reportSummary","pendingSnapshot","collectedData","query","aggregate","details","analysisOrders","rates","ratesSheet","payoutConfig","autoWithdraw","depositIssues","workorders","providerConfig","platformAssignments","providerOptions","configurationAccess","configurationWrite","withdrawReasons","withdrawNote"];
 const keys = new Set(["basis","durationVersion","durationRange","scopeTargets","amountBands","feedIds","feeds","sourceKind","dataset","action","platformId","startAt","endAt","direction","status","orderNumber","thirdPartyOrderNumber","memberId","systemOrderId","utr","providers","channelTypes","currency","amountMin","amountMax","amountMaxExclusive","hourRange","offset","limit","scopeType","country","platform","provider","rawProvider","canonicalProvider","query","sheetId","operation","system","team","view","platforms","platformIds","expectedVersion","mappingId","sourceSystem","countryCode","sourceCountry","sourcePlatform","platformName","userId","canManage","account","date","kind","hour","bucket","cumulative","sort","ascending","daily","reason","category","reasonKey","operatorKey","dateMode","match","followupStatus","workOrderNumber","reply","utrMatch","kycCorrect","staffCode","upiId","kycUpiId"]);
 export function validateCollectorControlRequest(p:Record<string,unknown>):Record<string,unknown>{
- const fields:Record<string,string[]>={overview:[],createPairing:["name"],revokeDevice:["deviceId"],setDesired:["deviceId","taskId","desiredState","expectedRevision"],requestRestart:["deviceId","taskId","restartInstance","expectedRevision"],setPolicy:["deviceId","taskId","policy","expectedRevision"]};
+ const fields:Record<string,string[]>={overview:[],createPairing:["name"],revokeDevice:["deviceId"],setDesired:["deviceId","taskId","desiredState","expectedRevision"],requestRestart:["deviceId","taskId","restartInstance","expectedRevision"],requestWake:["deviceId","taskId","wakeInstance","expectedRevision"],setPolicy:["deviceId","taskId","policy","expectedRevision"]};
  const operation=typeof p.operation==="string"?p.operation:"",required=Object.prototype.hasOwnProperty.call(fields,operation)?fields[operation]:undefined;
  if(p.action!=="collectorControl"||!required||Object.keys(p).some(key=>!["action","operation",...required].includes(key))||required.some(key=>!(key in p)))throw Error("采集管理参数无效");
  if(operation==="createPairing"&&(typeof p.name!=="string"||!p.name.trim()||p.name!==p.name.trim()||p.name.length>80||/[\u0000-\u001f\u007f]/.test(p.name)))throw Error("请填写1至80字的电脑名称");
@@ -29,6 +29,7 @@ export function validateCollectorControlRequest(p:Record<string,unknown>):Record
   return {...p,policy:{autoLogin,intervalSeconds,notifyGroup}};
  }
  if(operation==="setDesired"&&p.desiredState!=="running"&&p.desiredState!=="stopped")throw Error("任务或版本无效，请刷新后重试");
+ if(operation==="requestWake"&&(typeof p.wakeInstance!=="string"||!/^[a-f0-9]{32}$/.test(p.wakeInstance)))throw Error("请刷新后重新选择待恢复的任务");
  if(operation==="requestRestart"&&(typeof p.restartInstance!=="string"||!/^[a-f0-9]{32}$/.test(p.restartInstance)))throw Error("请刷新后重新选择要重启的任务");
  return {...p};
 }
@@ -570,7 +571,7 @@ export async function adminLiveRequest(session:DashboardSession,input:unknown,si
   const {operation,...fields}=request;delete fields.action;
   // Preserve the fixed human gateway. Old services reject the new shapes
   // as a unit; never retry with fewer fields or a different target state.
-  const body=operation==="requestRestart"?{action:"setDesired",desiredState:"running",...fields}:
+  const body=operation==="requestRestart"||operation==="requestWake"?{action:"setDesired",desiredState:"running",...fields}:
              operation==="setPolicy"?{action:"setDesired",...fields}:{action:operation,...fields};
   const response=await fetch("https://data-center.workdesk-hub.workers.dev/hensem-data-center/api/collector-control",{method:"POST",body:JSON.stringify(body),headers:{Authorization:`Bearer ${current.access_token}`,"Content-Type":"application/json"},signal,cache:"no-store",redirect:"error",credentials:"omit"});
   if(response.status===401)throw new AdminLiveAccessError("登录已失效，请重新登录",'session');

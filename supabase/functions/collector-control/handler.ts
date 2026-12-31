@@ -1,10 +1,10 @@
 // @ts-ignore Deno source extension.
 import { SecurityError, trustedProxyIp, verifiedSessionId } from '../_shared/application-security.ts';
-export const DETAIL_CODES = new Set(['ok', 'starting', 'stopped', 'stop_requested', 'spawn_failed', 'exited', 'restart_backoff', 'restart_limit', 'stop_timeout', 'local_lock', 'external_running', 'unavailable', 'config_invalid', 'manager_restarted', 'orphaned_process', 'auth_unavailable', 'network_unavailable']);
+export const DETAIL_CODES = new Set(['ok', 'starting', 'stopped', 'stop_requested', 'spawn_failed', 'exited', 'restart_backoff', 'restart_limit', 'stop_timeout', 'local_lock', 'external_running', 'low_disk', 'unavailable', 'config_invalid', 'manager_restarted', 'orphaned_process', 'auth_unavailable', 'network_unavailable']);
 const STATES = new Set(['stopped', 'starting', 'running', 'stopping', 'failed', 'blocked', 'external_running']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TASK_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
-const restartInstance = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
+const instanceId = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 type ObjectValue = Record<string, unknown>;
 type Options = { url: string; publicKey: string; serviceKey: string; proxyKeySha256: string; allowedOrigins: string[]; fetch?: typeof fetch; randomBytes?: (size: number) => Uint8Array };
 class PublicError extends Error { constructor(public status: number, public code: string) { super(code); } }
@@ -123,10 +123,13 @@ export function createCollectorControlHandler(options: Options) {
         for (const task of body.tasks) {
           if (!object(task)) fail(400, 'invalid_request');
           const restartable = Object.prototype.hasOwnProperty.call(task, 'restartInstance');
+          const wakeable = Object.prototype.hasOwnProperty.call(task, 'wakeInstance');
           const ack = Object.prototype.hasOwnProperty.call(task, 'policyApplied');
-          fields(task, ['id', 'label', 'observedState', 'pid', 'detailCode', ...(restartable ? ['restartInstance'] : []), ...(ack ? ['policyApplied'] : [])]);
+          fields(task, ['id', 'label', 'observedState', 'pid', 'detailCode', ...(restartable ? ['restartInstance'] : []), ...(wakeable ? ['wakeInstance'] : []), ...(ack ? ['policyApplied'] : [])]);
           if (ack && (!Number.isSafeInteger(task.policyApplied) || Number(task.policyApplied) < 0)) fail(400, 'invalid_request');
-          if (restartable && (!restartInstance(task.restartInstance) || task.observedState !== 'running' || task.detailCode !== 'ok' || task.pid === null)) fail(400, 'invalid_request');
+          if (task.detailCode === 'low_disk' && task.observedState !== 'blocked') fail(400, 'invalid_request');
+          if (wakeable && (!instanceId(task.wakeInstance) || task.observedState !== 'stopped' || task.detailCode !== 'external_running' || task.pid !== null)) fail(400, 'invalid_request');
+          if (restartable && (!instanceId(task.restartInstance) || task.observedState !== 'running' || task.detailCode !== 'ok' || task.pid === null)) fail(400, 'invalid_request');
           if (typeof task.id !== 'string' || !TASK_ID.test(task.id) || seen.has(task.id) || !label(task.label) || typeof task.observedState !== 'string' || !STATES.has(task.observedState) || typeof task.detailCode !== 'string' || !DETAIL_CODES.has(task.detailCode) || !(task.pid === null || (Number.isSafeInteger(task.pid) && Number(task.pid) > 0 && Number(task.pid) <= 2147483647))) fail(400, 'invalid_request');
           seen.add(task.id);
         }
@@ -151,11 +154,12 @@ export function createCollectorControlHandler(options: Options) {
         return json({ ok: true });
       }
       // One authenticated target-state endpoint. Runtime intent, instance-bound
-      // restart and policy are mutually exclusive, versioned requests.
+      // restart, one-use wake and policy are mutually exclusive, versioned requests.
       if (action !== 'setDesired') fail(400, 'invalid_request');
       const restart = Object.prototype.hasOwnProperty.call(body, 'restartInstance');
+      const wake = Object.prototype.hasOwnProperty.call(body, 'wakeInstance');
       const settings = Object.prototype.hasOwnProperty.call(body, 'policy');
-      const target = settings ? ['policy'] : restart ? ['desiredState', 'restartInstance'] : ['desiredState'];
+      const target = settings ? ['policy'] : wake ? ['desiredState', 'wakeInstance'] : restart ? ['desiredState', 'restartInstance'] : ['desiredState'];
       fields(body, ['action', 'deviceId', 'taskId', 'expectedRevision', ...target]);
       if (!uuid(body.deviceId) || typeof body.taskId !== 'string' || !TASK_ID.test(body.taskId) || !Number.isSafeInteger(body.expectedRevision) || Number(body.expectedRevision) < 0) fail(400, 'invalid_request');
       const task = { p_actor: access.actor, p_device_id: body.deviceId, p_task_id: body.taskId, p_expected_revision: body.expectedRevision };
@@ -167,9 +171,11 @@ export function createCollectorControlHandler(options: Options) {
             Number(value.policyRevision) > Number(value.revision)) fail(503, 'service_unavailable');
         return json({ ok: true, revision: value.revision, policyRevision: value.policyRevision });
       }
-      if (restart ? body.desiredState !== 'running' || !restartInstance(body.restartInstance)
+      if (wake || restart ? body.desiredState !== 'running' || !instanceId(wake ? body.wakeInstance : body.restartInstance)
                   : body.desiredState !== 'running' && body.desiredState !== 'stopped') fail(400, 'invalid_request');
-      const value = restart
+      const value = wake
+        ? await rpc('request_wake', { ...task, p_wake_instance: body.wakeInstance })
+        : restart
         ? await rpc('request_restart', { ...task, p_restart_instance: body.restartInstance })
         : await rpc('set_desired', { ...task, p_desired_state: body.desiredState });
       if (!Number.isSafeInteger(value.revision) || Number(value.revision) < 0) fail(503, 'service_unavailable');

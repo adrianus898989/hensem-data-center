@@ -304,3 +304,71 @@ test('malformed policy acknowledgements do not mark updates applied or retry',as
  assert.match(h.api.render(),/设置保存结果待核对/);assert.doesNotMatch(h.api.render(),/本机已应用/);
  assert.equal(await h.api.savePolicy(deviceId,'demo'),false);assert.equal(h.calls.length,2);
 });
+
+function missingExternal(){
+ const data=overview();
+ Object.assign(data.devices[0].tasks[0],{detailCode:'external_running',wakeInstance:'a1b2'.repeat(8),wakePending:false,revision:4});
+ return data;
+}
+test('single-task wake uses an explicit confirmation and one authorization for a stopped external task',async()=>{
+ const data=missingExternal(),t=data.devices[0].tasks[0],wakeInstance=t.wakeInstance;
+ const h=setup(q=>{if(q.operation==='overview')return clone(data);t.wakePending=true;t.wakeInstance=null;return {ok:true,revision:++t.revision}});
+ await h.api.refresh();const host=fs.readFileSync(path.join(root,'admin-preview/live-data.js'),'utf8');h.ctx.collectorControl=h.api;
+ for(const name of ['collectorWake','collectorCancelRestart'])vm.runInContext(host.match(new RegExp('window\\.'+name+'=[^;]+;'))[0],h.ctx);
+ function click(name){
+  const wire=h.api.render().match(new RegExp('<button [^>]*onclick="(collector(?:Wake|CancelRestart)[^"]+)"[^>]*>'+name+'</button>'));
+  assert(wire,name);return vm.runInContext(wire[1],h.ctx);
+ }
+ assert.doesNotMatch(h.api.render(),/onclick="collector(?:Desired|Restart)/);assert(!h.api.render().includes(wakeInstance));
+ assert.equal(await h.api.wake(deviceId,t.id,true),false);
+ await click('单独恢复');await click('取消');assert.equal(await h.api.wake(deviceId,t.id,true),false);
+ await click('单独恢复');assert.match(h.api.render(),/只在确认进程已退出时尝试恢复/);
+ const save=click('确认恢复');assert.equal(await h.api.wake(deviceId,t.id,true),false);assert.equal(await save,true);
+ assert.deepEqual(h.calls.filter(q=>q.operation!=='overview'),[{action:'collectorControl',operation:'requestWake',deviceId,taskId:t.id,expectedRevision:4,wakeInstance}]);
+ assert.match(h.api.render(),/恢复请求已登记/);assert.match(h.api.render(),/恢复请求待领取/);
+ assert.doesNotMatch(h.api.render(),/onclick="collectorWake|已恢复采集|正在采集/);
+});
+test('wake confirmation becomes invalid when the source observation, authority or connection changes',async()=>{
+ for(const invalidate of [
+  t=>t.observedState='running',t=>t.observedState='external_running',t=>t.observedState='blocked',t=>t.detailCode='ok',t=>t.pid=19,
+  t=>t.wakeInstance=null,t=>t.wakeInstance='A'.repeat(32),t=>t.wakeInstance='abc',t=>t.wakePending=true,
+  (t,d)=>d.lastSeenAt=new Date(now-91000).toISOString(),(t,d)=>d.revokedAt=new Date(now).toISOString(),(t,d,h)=>h.setEdit(false)
+ ]){
+  const data=missingExternal(),d=data.devices[0],t=d.tasks[0],h=setup(()=>data);await h.api.refresh();
+  await h.api.wake(deviceId,t.id);invalidate(t,d,h);assert.doesNotMatch(h.api.render(),/onclick="collectorWake/);
+  assert.equal(await h.api.wake(deviceId,t.id,true),false);assert.equal(h.calls.length,1);
+ }
+ for(const change of [t=>t.wakeInstance='c'.repeat(32),t=>t.revision++,(t,h)=>h.setClock(now+46000),(t,h)=>h.setActive(false)]){
+  const data=missingExternal(),t=data.devices[0].tasks[0],h=setup(()=>data);await h.api.refresh();
+  await h.api.wake(deviceId,t.id);change(t,h);
+  assert.equal(await h.api.wake(deviceId,t.id,true),false);assert.equal(h.calls.length,1);
+ }
+});
+test('wrong wake receipt stays unconfirmed without retrying',async()=>{
+ const h=setup(q=>q.operation==='overview'?missingExternal():{ok:true,revision:7});
+ await h.api.refresh();await h.api.wake(deviceId,'demo');
+ assert.equal(await h.api.wake(deviceId,'demo',true),false);assert.match(h.api.render(),/恢复请求尚未确认/);
+ assert.equal(await h.api.wake(deviceId,'demo',true),false);assert.equal(h.calls.length,2);
+});
+
+test('low disk distinguishes process liveness from waiting for disk, blocks all start and stop paths and allows staging settings',async()=>{
+ for(const pid of [323,null]){
+  const data=configured({detailCode:'low_disk',observedState:'blocked',pid,wakeInstance:instance,wakePending:true});
+  const t=data.devices[0].tasks[0],h=setup(q=>{
+   if(q.operation==='overview')return clone(data);
+   t.policy=clone(q.policy);return {ok:true,revision:++t.revision,policyRevision:++t.policyRevision};
+  });
+  await h.api.refresh();h.api.toggleFilter();const html=h.api.render();
+  assert.match(html,/采集机可用磁盘空间不足 1 GiB/);
+  assert.match(html,pid?/进程仍在，采集等待磁盘空间/:/进程状态待核实，采集等待磁盘空间/);
+  assert.match(html,/data-review="1"/);
+  assert.doesNotMatch(html,/onclick="collector(?:Desired|Restart|Wake)|恢复请求待领取|进程运行中|单独恢复/);
+  for(const action of ['running','stopped'])assert.equal(await h.api.desired(deviceId,t.id,action),false);
+  for(const action of ['wake','restart'])for(const confirm of [false,true])assert.equal(await h.api[action](deviceId,t.id,confirm),false);
+  assert.equal(h.calls.length,1);assert(h.api.editPolicy(deviceId,t.id));h.api.policyInput('route','off');
+  assert(await h.api.savePolicy(deviceId,t.id));assert.equal(t.policy.notifyGroup,'off');
+  assert.deepEqual(h.calls.filter(q=>q.operation!=='overview').map(q=>q.operation),['setPolicy']);
+  h.setClock(now+95000);assert.match(h.api.render(),/上次回报 · 采集机可用磁盘空间不足 1 GiB/);
+  t.detailCode='external_running';await h.api.refresh();assert.doesNotMatch(h.api.render(),/磁盘不足|等待磁盘空间|1 GiB/);
+ }
+});

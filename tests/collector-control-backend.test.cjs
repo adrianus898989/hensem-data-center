@@ -448,8 +448,10 @@ test('settings do not disturb a pending restart or advance its version; receipts
 test('incremental SQL replays with the same defaults, ACL and configured settings as the clean installation',async()=>{
   const h=harness(),d=await h.pair();await policyPoll(h,d);await h.call(savePolicy(d));
   const current=await scalar('select public.collector_control_overview()');
-  const migration=fs.readFileSync(path.join(root,'supabase/collector-control-restart.sql'),'utf8');
-  assert.equal(migration.split('-- BEGIN restart upgrade.')[1].split('-- END restart upgrade.')[0],sql.split('-- BEGIN restart upgrade.')[1].split('-- END restart upgrade.')[0]);
+  const migration=fs.readFileSync(path.join(root,'supabase/collector-control-wake.sql'),'utf8');
+  const definitions=migration.match(/create or replace function public\.collector_control_\w+\([\s\S]*?as \$\$[\s\S]*?\$\$;/g);
+  assert.equal(definitions.length,6);
+  for(const body of definitions)assert.ok(sql.includes(body));
   await db.exec(migration.replace(/^begin;$/m,'').replace(/^commit;$/m,''));
   assert.deepEqual(await scalar('select public.collector_control_overview()'),current);
 });
@@ -486,4 +488,114 @@ test('unmodified human gateway forwards exact desired-state variants to authenti
   h.state.profile.role='viewer';h.state.role.permissions=['collector_control.view'];
   assert.equal((await post(pref)).status,403);assert.equal((await post(renew)).status,403);
   assert.equal(writes(h).length,before);
+});
+
+const offline = (patch={})=>item('demo',{detailCode:'external_running',wakeInstance:instance,...patch});
+const wakePoll = (h,d,task=offline())=>policyPoll(h,d,[task],'1.2.1');
+const wake = (d,patch={})=>({action:'setDesired',desiredState:'running',deviceId:d.deviceId,taskId:'demo',
+  expectedRevision:0,wakeInstance:instance,...patch});
+test('a stopped original guardian offers exactly one wake, consumed in its own authenticated poll without changing run intent',async()=>{
+  const h=harness(),d=await h.pair(),other=await h.pair('Other device');
+  const read=async()=> (await h.call({action:'overview'})).body.devices.find(x=>x.id===d.deviceId).tasks[0];
+  assert.equal((await wakePoll(h,d)).status,200);assert.equal((await wakePoll(h,other)).status,200);
+  assert.equal((await read()).wakeInstance,instance);
+  assert.equal((await desired(h,d)).body.code,'task_unavailable');
+  assert.equal((await desired(h,d,'stopped')).body.code,'task_unavailable');
+  assert.equal((await h.call(wake(d,{wakeInstance:'e'.repeat(32)}))).status,409);
+  assert.equal((await h.call(wake(d),d.token)).status,401);
+  h.state.profile.role='viewer';h.state.role.permissions=['collector_control.view'];
+  assert.equal((await h.call(wake(d))).status,403);
+  h.state.role.permissions.push('collector_control.edit');
+  const {serve}=await import('../cloudflare/data-center/worker.mjs');
+  const target='https://data-center.workdesk-hub.workers.dev/hensem-data-center/api/collector-control';
+  const result=await serve(new Request(target,{method:'POST',body:JSON.stringify(wake(d)),headers:{
+    Authorization:'Bearer '+USER_JWT, Origin:new URL(target).origin,
+    'Content-Type':'application/json','CF-Connecting-IP':CLIENT_IP
+  }}),{PORTAL_PROXY_KEY:PROXY_KEY},async(url,init)=>url.endsWith('/application-entry-gate')
+    ?Response.json({ok:true,allowed:true}):h.handler(new Request(url,init)));
+  assert.deepEqual(await result.json(),{ok:true,revision:1});
+  assert.equal((await h.call(wake(d))).body.code,'revision_conflict');
+  assert.equal((await h.call(wake(d,{expectedRevision:1}))).body.code,'revision_conflict');
+  assert.equal((await h.call(savePolicy(d,1))).body.code,'revision_conflict');
+  const pending=await read();
+  assert.equal(pending.wakePending,true);assert.equal(pending.wakeInstance,null);assert.equal(pending.desiredState,'stopped');
+  await age(other);assert.equal((await wakePoll(h,other)).body.tasks[0].wakeInstance,undefined);
+  assert.equal((await wakePoll(h,d)).body.code,'poll_too_soon');
+  await age(d);
+  const expected={id:'demo',desiredState:'stopped',revision:1,policy:inheritPolicy,policyRevision:0};
+  assert.deepEqual((await wakePoll(h,d)).body.tasks,[{...expected,wakeInstance:instance}]);
+  await age(d);assert.deepEqual((await wakePoll(h,d)).body.tasks,[expected]);
+  const consumed=await read();
+  assert.equal(consumed.wakePending,false);assert.equal(consumed.wakeInstance,null);
+  assert.equal((await h.call(wake(d,{expectedRevision:1}))).body.code,'revision_conflict');
+  assert.equal(await scalar("select count(*)::int from private.collector_control_audit where action='wake'"),1);
+});
+test('wake requires explicit version, external stopped observation with no PID, and an exact instance',async()=>{
+  const h=harness(),d=await h.pair();
+  for(const wakeInstance of [null,[],0,instance.toUpperCase(),instance.slice(1),instance+'f']){
+    assert.equal((await wakePoll(h,d,offline({wakeInstance}))).status,400);
+    assert.equal((await h.call(wake(d,{wakeInstance}))).status,400);
+  }
+  for(const patch of [{pid:10},{observedState:'external_running'},{observedState:'running'},{detailCode:'stopped'},{restartInstance:instance},{canWake:true}]){
+    assert.equal((await wakePoll(h,d,offline(patch))).status,400);
+  }
+  for(const patch of [{policy},{desiredState:'stopped'},{restartInstance:instance},{action:'requestWake'},{expectedRevision:1.5},{command:'none'}]){
+    assert.equal((await h.call(wake(d,patch))).status,400);
+  }
+  assert.equal((await policyPoll(h,d,[offline()])).status,400);
+  assert.equal((await wakePoll(h,d,item('demo',{detailCode:'external_running'}))).status,200);
+  assert.equal((await h.call(wake(d))).body.code,'task_unavailable');
+  await age(d);await wakePoll(h,d);
+  await db.query("update private.collector_control_devices set last_seen_at=clock_timestamp()-interval '91 seconds' where id=$1",[d.deviceId]);
+  assert.equal((await h.call(wake(d))).body.code,'task_unavailable');
+  assert.equal((await h.call({action:'overview'})).body.devices[0].tasks[0].wakeInstance,null);
+});
+test('a wake cannot survive timeout, connection gap, new instance, returned process, inventory omission, version downgrade or revocation',async()=>{
+  const h=harness();
+  for(const scenario of ['expired','gap','new','alive','removed','old','revoked']){
+    const d=await h.pair(scenario);
+    await wakePoll(h,d);assert.equal((await h.call(wake(d))).status,200);
+    await age(d);
+    if(scenario==='expired')await db.query("update private.collector_control_tasks set wake_until=clock_timestamp()-interval '1 second' where device_id=$1",[d.deviceId]);
+    if(scenario==='gap')await db.query("update private.collector_control_devices set last_seen_at=clock_timestamp()-interval '91 seconds' where id=$1",[d.deviceId]);
+    if(scenario==='revoked'){
+      await h.call({action:'revokeDevice',deviceId:d.deviceId});
+      assert.equal((await wakePoll(h,d)).body.code,'device_denied');
+      assert.equal(await scalar('select wake_until is null and wake_instance is null from private.collector_control_tasks where device_id=$1',[d.deviceId]),true);
+      continue;
+    }
+    const tasks=scenario==='removed'?[]:scenario==='alive'?[item('demo',{observedState:'external_running',detailCode:'external_running',pid:97})]:
+      scenario==='old'?[item('demo',{detailCode:'external_running'})]:[offline(scenario==='new'?{wakeInstance:'f'.repeat(32)}:{})];
+    const reply=await policyPoll(h,d,tasks,scenario==='old'?'1.2.0':'1.2.1');
+    assert.equal(reply.status,200);assert.equal(reply.body.tasks[0]?.wakeInstance,undefined);
+    await age(d);assert.equal((await wakePoll(h,d)).body.tasks[0].wakeInstance,undefined);
+    assert.equal(await scalar("select wake_until is null and desired_state='stopped' from private.collector_control_tasks where device_id=$1",[d.deviceId]),true);
+  }
+});
+test('low disk is a blocked observation only, clears pending wake and retains independent policy changes',async()=>{
+  const h=harness(),d=await h.pair();
+  await wakePoll(h,d);assert.equal((await h.call(wake(d))).status,200);
+  for(const pid of [97,null]){
+    await age(d);
+    const blocked=item('demo',{detailCode:'low_disk',observedState:'blocked',pid});
+    const response=await wakePoll(h,d,blocked);
+    assert.equal(response.status,200);assert.equal(response.body.tasks[0].wakeInstance,undefined);
+    assert.equal(response.body.tasks[0].restartInstance,undefined);
+    const task=(await h.call({action:'overview'})).body.devices[0].tasks[0];
+    assert.equal(task.detailCode,'low_disk');assert.equal(task.observedState,'blocked');assert.equal(task.pid,pid);
+    assert.equal(task.wakeInstance,null);assert.equal(task.wakePending,false);
+    for(const state of ['running','stopped'])assert.equal((await desired(h,d,state,1)).body.code,'task_unavailable');
+    assert.equal((await h.call(wake(d,{expectedRevision:1}))).body.code,'task_unavailable');
+    assert.equal((await h.call(restart(d.deviceId))).body.code,'task_unavailable');
+  }
+  assert.deepEqual((await h.call(savePolicy(d,1))).body,{ok:true,revision:2,policyRevision:1});
+  await age(d);
+  for(const observedState of ['external_running','running','stopped','failed']){
+    const bad=item('demo',{observedState,detailCode:'low_disk'});
+    assert.equal((await wakePoll(h,d,bad)).status,400);
+    const raw=await scalar("select public.collector_control_poll($1,$2,'1.2.1',$3::jsonb)",[d.deviceId,sha(d.token),JSON.stringify([bad])]);
+    assert.equal(raw.code,'invalid_request');
+  }
+  const reply=await wakePoll(h,d,item('demo',{detailCode:'low_disk',observedState:'blocked'}));
+  assert.deepEqual(reply.body.tasks[0],{id:'demo',desiredState:'stopped',revision:2,policy,policyRevision:1});
 });
