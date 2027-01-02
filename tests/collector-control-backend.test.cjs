@@ -38,7 +38,7 @@ before(async () => {
 after(async () => db?.close());
 beforeEach(async () => db.exec('begin'));
 afterEach(async () => { await db.exec('rollback'); await db.exec('reset role'); });
-function harness() {
+function harness(readBusinessRecords, { businessStore, businessIngest } = {}) {
   const state = { calls: [], role: { mode: 'assigned', canView: true, permissions: ['collector_control.view', 'collector_control.edit'] },
     profile: { auth_user_id: ACTOR, role: 'owner', active: true }, authId: ACTOR, authStatus: 200, expectedToken: USER_JWT,
     sessionAllowed: true, ipAllowed: true, fail: '', random: 0 };
@@ -71,6 +71,9 @@ function harness() {
       return Response.json(state.ipAllowed);
     }
     assert.match(url.pathname, /^\/rest\/v1\/rpc\/collector_control_/);
+    if (state.businessReply && ['collector_control_business_records', 'collector_control_business_report'].includes(name)) {
+      return Response.json(state.businessReply);
+    }
     await db.exec('set local role service_role');
     try {
       const keys = Object.keys(args);
@@ -78,8 +81,8 @@ function harness() {
       return Response.json(result);
     } finally { await db.exec('reset role'); }
   };
-  const handler = createCollectorControlHandler({ url: 'https://control.test', publicKey: 'public-key', serviceKey: 'service-key', proxyKeySha256: sha(PROXY_KEY), allowedOrigins: ['https://dashboard.test'], fetch: remote, randomBytes: size => new Uint8Array(size).fill(++state.random) });
-  const request = (body, token = USER_JWT, headers = {}) => handler(new Request('https://edge.test/collector-control', { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}), ...(['pair', 'poll'].includes(body.action) ? {} : { 'x-portal-proxy-key': PROXY_KEY, 'x-portal-client-ip': CLIENT_IP }), ...headers }, body: JSON.stringify(body) }));
+  const handler = createCollectorControlHandler({ url: 'https://control.test', publicKey: 'public-key', serviceKey: 'service-key', proxyKeySha256: sha(PROXY_KEY), allowedOrigins: ['https://dashboard.test'], fetch: remote, readBusinessRecords, businessStore, businessIngest, randomBytes: size => new Uint8Array(size).fill(++state.random) });
+  const request = (body, token = USER_JWT, headers = {}) => handler(new Request('https://edge.test/collector-control', { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}), ...(['pair', 'poll', 'reportBusinessRecords'].includes(body.action) ? {} : { 'x-portal-proxy-key': PROXY_KEY, 'x-portal-client-ip': CLIENT_IP }), ...headers }, body: JSON.stringify(body) }));
   const call = async (...args) => { const response = await request(...args); return { status: response.status, body: await response.json(), headers: response.headers }; };
   const pair = async (name = 'Test Mac') => {
     const created = await call({ action: 'createPairing', name }); assert.equal(created.status, 200);
@@ -95,6 +98,235 @@ const instance = 'ab0123456789cdef'.repeat(2);
 const restart = (deviceId, patch = {}) => ({ action: 'setDesired', desiredState:'running', deviceId, taskId: 'demo', expectedRevision: 1, restartInstance: instance, ...patch });
 const age = d => db.query("update private.collector_control_devices set last_seen_at=clock_timestamp()-interval '30 seconds' where id=$1", [d.deviceId]);
 const writes = h => h.state.calls.filter(call => call.path.startsWith('/rest/v1/rpc/collector_control_'));
+
+const businessRead = { action: 'overview', section: 'businessRecords' };
+const proofSnapshot = () => ({
+  version: 1, asOf: '2027-01-02T09:40:00.000002Z', partial: true, records: [{
+    taskId: 'ar', platform: 'TEST_A', business: 'deposit_created', periodKey: '20270102-1500',
+    zone: 'Asia/Kolkata', start: '2027-01-02T14:30:00+05:30', end: '2027-01-02T15:00:00+05:30',
+    dueAt: '2027-01-02T15:05:00+05:30', group: 'IN_A', source: { count: 5, amounts: { INR: '625.25', USDT: null } },
+    m8: { status: 'confirmed', at: '2027-01-02T09:34:30Z', proof: 'ack_01', reason: null, count: 5, amounts: { INR: '625.25', USDT: null } },
+    delivery: { status: 'confirmed', at: '2027-01-02T09:36:05Z', proof: 'sent_01', reason: null }
+  }]
+});
+test('business evidence is owner-only, actor-pinned and independent of collector overview and control RPCs', async () => {
+  const actors = [], data = proofSnapshot();
+  const h = harness(async actor => { actors.push(actor); return data; });
+  const result = await h.call(businessRead);
+  assert.equal(result.status, 200);
+  assert.match(result.headers.get('cache-control'), /private, no-store/);
+  assert.deepEqual(result.body, { ok: true, recordsSnapshot: data });
+  for (const patch of [{ actor: ACTOR }, { tasks: [] }, { records: [] }, { group: 'IN_A' }]) {
+    assert.equal((await h.call({ ...businessRead, ...patch })).status, 400);
+  }
+  for (const role of ['viewer', 'admin']) {
+    h.state.profile.role = role;
+    assert.equal((await h.call(businessRead)).status, 403);
+  }
+  h.state.profile.role = 'owner'; h.state.profile.active = false;
+  assert.equal((await h.call(businessRead)).status, 403);
+  h.state.profile.active = true; h.state.sessionAllowed = false;
+  assert.equal((await h.call(businessRead)).status, 403);
+  assert.equal((await h.call(businessRead, 'a'.repeat(64))).status, 401);
+  assert.equal(writes(h).length, 0);
+  h.state.sessionAllowed = true;
+  assert.equal((await h.call({ action: 'overview' })).body.recordsSnapshot, undefined);
+  assert.deepEqual(actors, [ACTOR]);
+});
+test('an unattached reader, empty snapshot, no evidence and an actual zero stay distinct', async () => {
+  const missing = harness();
+  assert.deepEqual((await missing.call(businessRead)).body, { ok: true, recordsSnapshot: null });
+  assert.equal(writes(missing).length, 0);
+  const snapshot = proofSnapshot(), row = snapshot.records[0];
+  const h = harness(async () => snapshot);
+  snapshot.records = [];
+  assert.deepEqual((await h.call(businessRead)).body.recordsSnapshot, snapshot);
+  snapshot.records = [
+    { ...row, group: null, dueAt: null, delivery: null, source: null, m8: null },
+    { ...row, periodKey: 'next', source: { count: 0, amounts: { INR: '0.00' } }, dueAt: null, delivery: null },
+    { ...row, periodKey: 'next', group: 'IN_B', source: { count: 0, amounts: { INR: '0.00' } }, dueAt: null,
+      delivery: { status: 'failed', reason: 'timeout', at: '2027-01-02T09:39:40Z', proof: null } },
+    { ...row, periodKey: 'partial', m8: { ...row.m8, status: 'partial', count: null, amounts: null, proof: null, at: null },
+      delivery: { status: 'pending', reason: null, at: null, proof: null } }
+  ];
+  assert.deepEqual((await h.call(businessRead)).body.recordsSnapshot, snapshot);
+  assert.equal(writes(h).length, 0);
+});
+test('v1 rejects malformed, duplicated, sensitive and unsubstantiated business evidence without echoing payloads', async () => {
+  let snapshot;
+  const h = harness(async () => snapshot);
+  for (const change of [
+    (_,s)=>s.version=2, (_,s)=>s.raw='secret', (_,s)=>s.partial=1, (_,s)=>s.records=Array(501).fill(null),
+    (r,s)=>s.records.push(r), (r,s)=>s.records.push({...r,group:'IN_B'}),
+    (r,s)=>s.records.push({...r,group:'IN_B',delivery:null,source:null}),
+    (r,s)=>s.records.push({...r,group:'IN_B',delivery:null,m8:null}),
+    (r,s)=>s.records.push({...r,group:'IN_B',delivery:null,end:r.dueAt}),
+    r=>r.taskId='ar script', r=>r.platform='WD20270101220000', r=>r.business='bad business',
+    r=>r.periodKey='12345678:'+'a'.repeat(22), r=>r.m8.proof='eyJabcdef.secret',
+    r=>r.group='-123456789', r=>r.group=null, r=>r.zone='Mars/Outpost', r=>r.start='2027-02-30T12:00:00Z',
+    r=>r.dueAt='2027-01-02T12:01:00', r=>r.end=r.start, r=>r.start='2027-01-02T10:00:00+15:00',
+    r=>r.delivery.at='2027-01-02T15:10:00.000003+05:30', r=>r.delivery.at=null,
+    r=>r.delivery.proof=null, r=>r.m8.proof=null, r=>r.m8.status='ok', r=>r.delivery.reason='timeout',
+    r=>r.delivery={status:'failed',reason:'secret',proof:null,at:r.start},
+    r=>r.delivery={status:'failed',reason:'auth',proof:null,at:null}, r=>r.m8.raw='secret',
+    r=>r.source.memberId='secret', r=>r.m8.count=-1, r=>r.source.count=2 ** 53, r=>r.source.count=1.5,
+    r=>r.source.amounts={inr:'1'}, r=>r.source.amounts=Object.fromEntries(Array.from({length:17},(_,i)=>['AA'+String.fromCharCode(65+i),'1'])),
+    ...['0e3','-1','01','100000000000000000000','1.000000000',1.25].map(amount => r => r.m8.amounts.INR=amount)
+  ]) {
+    snapshot = proofSnapshot();
+    change(snapshot.records[0],snapshot);
+    const result = await h.call(businessRead);
+    assert.equal(result.status, 503, String(change));
+    assert.deepEqual(result.body, { ok: false, code: 'service_unavailable' });
+  }
+  assert.equal(writes(h).length, 0);
+  const broken = harness(async () => { throw Error('secret provider response'); });
+  assert.deepEqual((await broken.call(businessRead)).body, {ok:false,code:'service_unavailable'});
+});
+
+// Only these two RPC replies are mocked. The normal Edge authentication and
+// strict input validation still run, and unexpected calls remain observable.
+const reportToken = 'a901'.repeat(16);
+const reportDevice = '33333333-3333-4333-8333-333333333333';
+function deviceReport(size = 1) {
+  const snapshot = proofSnapshot(), row = snapshot.records[0];
+  snapshot.records = Array.from({ length: size }, (_, i) => ({
+    ...row, periodKey: 'slot_' + i, m8: null, delivery: { ...row.delivery, proof: 'sent_' + i }
+  }));
+  return { action: 'reportBusinessRecords', deviceId: reportDevice, snapshot };
+}
+async function expectBusinessError(call, status, code) {
+  const result = await call;
+  assert.equal(result.status, status);
+  assert.deepEqual(result.body, { ok: false, code });
+}
+
+test('business store and device ingestion are independent opt-ins with no default RPC access', async () => {
+  for (const options of [{}, { businessStore: true }, { businessIngest: true }]) {
+    const h = harness(undefined, options);
+    if (!options.businessIngest) {
+      for (const token of [null, reportToken]) {
+        await expectBusinessError(h.call(deviceReport(), token), 403, 'permission_denied');
+      }
+    }
+    if (!options.businessStore) {
+      assert.deepEqual((await h.call(businessRead)).body, { ok: true, recordsSnapshot: null });
+    }
+    assert.equal(writes(h).length, 0);
+  }
+});
+
+test('stored business records require a live owner and the verified actor, including on a second read', async () => {
+  const h = harness(undefined, { businessStore: true });
+  for (const recordsSnapshot of [proofSnapshot(), null]) {
+    h.state.businessReply = { ok: true, recordsSnapshot, raw: 'private upstream diagnostics' };
+    const result = await h.call(businessRead);
+    assert.equal(result.status, 200);
+    assert.match(result.headers.get('cache-control'), /private, no-store/);
+    assert.deepEqual(result.body, { ok: true, recordsSnapshot });
+  }
+  await expectBusinessError(h.call({ ...businessRead, actor: reportDevice }), 400, 'invalid_request');
+  await expectBusinessError(h.call(businessRead, reportToken), 401, 'login_required');
+  for (const role of ['viewer', 'admin']) {
+    h.state.profile.role = role; // Assigned both view and edit, still no business data.
+    await expectBusinessError(h.call(businessRead), 403, 'permission_denied');
+  }
+  h.state.profile.role = 'owner';
+  h.state.ipAllowed = false;
+  await expectBusinessError(h.call(businessRead), 403, 'ip_denied');
+  assert.equal(writes(h).length, 2);
+  for (const { path, init } of writes(h)) {
+    assert.equal(path, '/rest/v1/rpc/collector_control_business_records');
+    assert.deepEqual(JSON.parse(init.body), { p_actor: ACTOR });
+  }
+});
+
+test('stored snapshots are validated again before exposure and RPC details stay private', async () => {
+  const h = harness(undefined, { businessStore: true });
+  const bad = proofSnapshot();
+  bad.records[0].delivery.raw = 'private message body';
+  for (const reply of [{ ok: true }, { ok: true, recordsSnapshot: bad }, { ok: false, code: 'private database detail' }]) {
+    h.state.businessReply = reply;
+    await expectBusinessError(h.call(businessRead), 503, 'service_unavailable');
+  }
+  h.state.businessReply = { ok: false, code: 'permission_denied' };
+  await expectBusinessError(h.call(businessRead), 403, 'permission_denied');
+});
+
+test('a direct business report uses the device credential hash, never a human session or a control operation', async () => {
+  const h = harness(undefined, { businessIngest: true });
+  const report = deviceReport(2);
+  for (const token of [null, USER_JWT, reportToken.slice(1), reportToken.toUpperCase()]) {
+    await expectBusinessError(h.call(report, token), 401, 'device_denied');
+  }
+  assert.equal(h.state.calls.length, 0);
+  for (const [accepted, unchanged] of [[2, 0], [0, 2], [1, 1]]) {
+    h.state.businessReply = { ok: true, accepted, unchanged, secret: 'private', tasks: [] };
+    const result = await h.call(report, reportToken);
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.body, { ok: true, accepted, unchanged });
+  }
+  assert.equal(h.state.calls.length, 3);
+  for (const { path, init } of h.state.calls) {
+    assert.equal(path, '/rest/v1/rpc/collector_control_business_report');
+    assert.deepEqual(JSON.parse(init.body), { p_device_id: reportDevice, p_token_hash: sha(reportToken), p_snapshot: report.snapshot });
+  }
+});
+
+test('a device cannot submit M8 evidence, attribution, unredacted data or partial invalid payloads', async () => {
+  const h = harness(undefined, { businessIngest: true });
+  for (const change of [
+    b => b.actor = ACTOR, b => b.tasks = [], b => b.deviceId = 'bad', b => delete b.snapshot,
+    (_, s) => s.raw = 'secret', (_, s) => s.version = 2, (_, s) => s.records = [],
+    (_, s) => s.records = deviceReport(101).snapshot.records,
+    (_, s) => s.records.push(s.records[0]), (_, s, r) => s.records.push({...r,taskId:'panda'}), (_, s, r) => r.actor = ACTOR,
+    (_, s, r) => r.m8 = proofSnapshot().records[0].m8, (_, s, r) => delete r.m8,
+    (_, s, r) => r.delivery.proof = null, (_, s, r) => r.delivery.raw = 'secret',
+    (_, s, r) => r.source.amounts.INR = '1e3', (_, s, r) => r.group = '-1234567'
+  ]) {
+    const report = deviceReport(2);
+    change(report, report.snapshot, report.snapshot.records[1]);
+    await expectBusinessError(h.call(report, reportToken), 400, 'invalid_request');
+  }
+  assert.equal(h.state.calls.length, 0);
+});
+
+test('a 100-record device snapshot fits the exact 64 KiB boundary, one extra byte never reaches the RPC', async () => {
+  const h = harness(undefined, { businessIngest: true });
+  h.state.businessReply = { ok: true, accepted: 100, unchanged: 0 };
+  const payload = JSON.stringify(deviceReport(100)).padEnd(65536);
+  assert.equal(Buffer.byteLength(payload), 65536);
+  const request = body => h.handler(new Request('https://edge.test/collector-control', {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + reportToken }, body
+  }));
+  const ok = await request(payload);
+  assert.equal(ok.status, 200);
+  assert.deepEqual(await ok.json(), h.state.businessReply);
+  const oversized = await request(payload + ' ');
+  assert.equal(oversized.status, 413);
+  assert.deepEqual(await oversized.json(), { ok: false, code: 'request_too_large' });
+  assert.equal(h.state.calls.length, 1);
+});
+
+test('business report returns only complete receipt counts or bounded errors, never retries ambiguous writes', async () => {
+  const h = harness(undefined, { businessIngest: true });
+  const submit = () => h.call(deviceReport(), reportToken);
+  const malformed = [{}, { accepted: 1 }, { accepted: -1, unchanged: 2 }, { accepted: 2, unchanged: -1 },
+    { accepted: 0.5, unchanged: 0.5 }, { accepted: '1', unchanged: 0 }, { accepted: 0, unchanged: 0 },
+    { accepted: 1, unchanged: 1 }, { accepted: 1, unchanged: null }];
+  for (const counts of malformed) {
+    h.state.businessReply = { ok: true, ...counts };
+    await expectBusinessError(submit(), 503, 'service_unavailable');
+  }
+  const denied = [[409, 'revision_conflict'], [401, 'device_denied'], [401, 'device_revoked']];
+  for (const [status, code] of denied) {
+    h.state.businessReply = { ok: false, code, raw: 'private database error' };
+    await expectBusinessError(submit(), status, code);
+  }
+  h.state.fail = '/rest/v1/rpc/collector_control_business_report';
+  await expectBusinessError(submit(), 503, 'service_unavailable');
+  assert.equal(h.state.calls.length, malformed.length + denied.length + 1);
+});
 
 test('fresh owner identity and profile authorize overview; no raw hashes or secrets returned', async () => {
   const h = harness(), d = await h.pair(); await poll(h, d);
@@ -140,7 +372,7 @@ test('device tokens cannot call human endpoints and human JWT cannot poll a devi
   assert.equal(h.state.calls.length, before);
 });
 test('every human action checks trusted proxy, approved application session and current account IP before owner bypass', async () => {
-  const actions = [{ action: 'overview' }, { action: 'createPairing', name: 'Denied' }, { action: 'revokeDevice', deviceId: ACTOR }, restart(ACTOR),
+  const actions = [{ action: 'overview' }, { action: 'overview', section: 'businessRecords' }, { action: 'createPairing', name: 'Denied' }, { action: 'revokeDevice', deviceId: ACTOR }, restart(ACTOR),
     { action: 'setDesired', deviceId: ACTOR, taskId: 'demo', desiredState: 'running', expectedRevision: 0 }];
   for (const action of actions) {
     const h = harness();
@@ -598,4 +830,71 @@ test('low disk is a blocked observation only, clears pending wake and retains in
   }
   const reply=await wakePoll(h,d,item('demo',{detailCode:'low_disk',observedState:'blocked'}));
   assert.deepEqual(reply.body.tasks[0],{id:'demo',desiredState:'stopped',revision:2,policy,policyRevision:1});
+});
+
+test('paired device to stored records to authenticated owner, with a separate independent M8 check', async () => {
+  // Use the actual control schema and both new RPCs in the enclosing rollback.
+  await db.exec(`
+    create table public.dashboard_profiles(auth_user_id uuid primary key,role text,active boolean);
+    insert into public.dashboard_profiles values ('${ACTOR}','owner',true);
+    create function private.dashboard_actor_data_scope(uuid) returns jsonb language sql stable as $$
+      select '{"mode":"all"}'::jsonb
+    $$;
+    create function private.dashboard_scope_allows(jsonb,text,text) returns boolean language sql immutable as $$
+      select $1->>'mode'='all' and $2='IN' and $3='TEST_A'
+    $$;
+  `);
+  const store = fs.readFileSync(path.join(root, 'supabase/collector-period-store.sql'), 'utf8');
+  await db.exec(store.replace(/^begin;$/m, '').replace(/^commit;$/m, ''));
+  assert.deepEqual(await scalar('select jsonb_build_array(read_enabled,ingest_enabled) from private.collector_period_release'),[false,false]);
+  await db.exec('update private.collector_period_release set read_enabled=true,ingest_enabled=true');
+  const h = harness(undefined, {businessStore:true, businessIngest:true});
+  const d = await h.pair();
+  assert.equal((await poll(h, d, [item('ar')])).status, 200);
+  const snapshot = JSON.parse(JSON.stringify(proofSnapshot()).replaceAll('2027-', '2025-'));
+  const row = snapshot.records[0];
+  const {taskId,platform,business,periodKey,zone,start,end,m8} = row;
+  row.delivery = {status:'partial',at:null,proof:'msg_1',reason:null};
+  const send = () => h.call({action:'reportBusinessRecords',deviceId:d.deviceId,snapshot},d.token);
+  await expectBusinessError(send(),400,'invalid_request');
+  row.m8 = null;
+  await expectBusinessError(send(),403,'permission_denied');
+  await db.query(`insert into private.collector_period_routes
+    (device_id,task_id,platform,business,country,zone,groups_allowed,enabled,enabled_from,team_name)
+    values ($1,'ar','TEST_A','deposit_created','IN','Asia/Kolkata',array['IN_A'],true,
+      '2025-01-02T09:15:00Z','Synthetic team')`, [d.deviceId]);
+  // New envelope, but the period ended before this route was authorized.
+  const old = {...row,end:'2025-01-02T09:14:59.999999Z'};
+  await expectBusinessError(h.call({action:'reportBusinessRecords',deviceId:d.deviceId,
+    snapshot:{...snapshot,records:[old]}},d.token),403,'permission_denied');
+  assert.equal(await scalar('select count(*)::int from private.collector_periods'),0);
+  assert.deepEqual((await send()).body,{ok:true,accepted:1,unchanged:0});
+  assert.deepEqual((await send()).body,{ok:true,accepted:0,unchanged:1});
+  assert.deepEqual((await h.call(businessRead)).body,{ok:true,recordsSnapshot:null});
+  await db.query("insert into private.collector_period_viewers values ($1,'ar','TEST_A','deposit_created')",[ACTOR]);
+  const load = async () => {
+    const result = await harness(undefined,{businessStore:true}).call(businessRead);
+    assert.equal(result.status,200);
+    return result.body.recordsSnapshot;
+  };
+  assert.equal((await load()).records[0].m8,null);
+  const payload = {taskId,platform,business,periodKey,zone,start,end,m8};
+  assert.equal(await scalar('select private.collector_period_reconcile($1,$2)', [JSON.stringify(payload),snapshot.asOf]),true);
+  const saved = await load();
+  assert.equal(saved.records.length,1);
+  assert.deepEqual(saved.records[0].m8,m8);
+  assert.deepEqual(saved.records[0].delivery,row.delivery);
+  // The normal heartbeat may prune an old, unavailable task without losing evidence.
+  await db.exec("delete from private.collector_control_tasks where task_id='ar'");
+  assert.equal(await load(),null);
+  await expectBusinessError(send(),403,'permission_denied');
+  assert.equal(await scalar('select count(*)::int from private.collector_periods'),1);
+});
+
+test('only the exact overview section is supported and no extra scope may be supplied',async()=>{
+  const h=harness(undefined,{businessStore:true});
+  for (const body of [{action:'businessRecords'},{action:'overview',section:'unknown'},
+    {...businessRead,deviceId:reportDevice},{...businessRead,platform:'TEST_A'}])
+    await expectBusinessError(h.call(body),400,'invalid_request');
+  assert.equal(writes(h).length,0);
 });

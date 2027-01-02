@@ -465,3 +465,20 @@ test('healthy observers stay visible but only exceptions and control conflicts n
  d.online=false;d.lastSeenAt=new Date(now-600000).toISOString();await h.api.refresh();
  assert.match(h.api.render(),/待处理 5/);
 });
+
+test('business records use the original protected path and refuse non-owners or injected fields',async()=>{
+ const request={action:'collectorControl',operation:'businessRecords'};
+ for(const access of [assigned(['collector_control.view','collector_control.edit']),{mode:'owner',permissions:[],canView:true}]){
+  const h=load({fetch:async()=>({ok:true,json:async()=>({ok:true,recordsSnapshot:null})})}),replies=[];
+  const child={postMessage:v=>replies.push(v)};
+  const clean=h.api.installAdminLiveBridge({source:()=>child,channel:()=> 'key',session,target:h.target,roleAccess:()=>access});
+  assert.throws(()=>h.api.validateAdminLiveRequest({...request,recordsSnapshot:{}}));
+  h.send({source:child,origin:'null',data:{type:h.api.LIVE_REQUEST,id:'records',channel:'key',page:'collector_control',request}});
+  await flush();
+  if(access.mode==='owner'){
+   assert.equal(h.calls.length,1);assert.deepEqual(JSON.parse(h.calls[0].init.body),{action:'overview',section:'businessRecords'});
+   assert.equal(h.calls[0].init.cache,'no-store');assert.equal(replies[0].result.recordsSnapshot,null);
+  }else{assert.equal(h.calls.length,0);assert.match(replies[0].error,/业务记录/);}
+  clean();
+ }
+});
