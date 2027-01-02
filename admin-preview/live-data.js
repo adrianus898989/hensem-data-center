@@ -112,6 +112,31 @@
   return to?'<button type="button" class="btn m8-ops-link" onclick="liveOpenOperationsPage()">'+(to==='collected_data'?'核对平台入库':'采集管理')+'</button>':'';
  }
  window.liveOpenOperationsPage=()=>{const target=pairedOperationsPage();if(target)setPage(target)};
+ // Keep the optional read outside the task grid so its 15s repaint cannot reset filters or rerequest evidence.
+ const recordsAllowed=()=>window.hensemRoleAccess?.mode==='owner'&&roleAllowed('collector_control','view');
+ const periodRecords=window.HensemCollectorRecords?.create({
+  request:r=>foregroundRequest(r),allowed:recordsAllowed,active:()=>state.page==='collector_control'&&!!periodHost
+ });
+ let periodHost=null;
+ function closePeriodRecords(){
+  if(!periodHost)return;
+  periodRecords.unmount();periodHost.remove();periodHost=null;
+ }
+ window.collectorToggleRecords=button=>{
+  if(!periodRecords||state.page!=='collector_control'||!recordsAllowed()){closePeriodRecords();return;}
+  if(periodHost)closePeriodRecords();
+  else{
+   periodHost=document.createElement('div');periodHost.id='m8-period-host';
+   document.getElementById('page').before(periodHost);
+   void periodRecords.mount(periodHost);
+  }
+  button.setAttribute('aria-expanded',String(!!periodHost));
+  button.textContent=periodHost?'收起业务记录':'业务记录';
+ };
+ function periodButton(){
+  if(!periodRecords||!recordsAllowed()){closePeriodRecords();return '';}
+  return '<button type="button" class="btn" aria-expanded="'+!!periodHost+'" onclick="collectorToggleRecords(this)">'+(periodHost?'收起业务记录':'业务记录')+'</button>';
+ }
  const collectorControl=window.HensemCollectorControl?.create({request:r=>foregroundRequest(r),active:()=>state.page==='collector_control',canEdit:()=>roleAllowed('collector_control','edit'),onChange:()=>{if(state.page==='collector_control')render()}});
  window.collectorSearch=input=>collectorControl?.search(input);window.collectorFilter=()=>collectorControl?.toggleFilter();
  window.collectorEditPolicy=(deviceId,taskId)=>collectorControl?.editPolicy(deviceId,taskId);
@@ -1195,7 +1220,7 @@
    const host=document.getElementById('page');
    if(controller)controller.mount(host);else host.textContent=title+'暂时无法显示，请重新加载页面。';
   }
-  function renderCollectorPage(){const field=document.activeElement,editing=field?.id==='collectorComputerName'||field?.id==='collectorTaskSearch'||field?.id?.startsWith('collectorPolicy-'),selection=editing&&typeof field.selectionStart==='number'?[field.selectionStart,field.selectionEnd]:null;chrome();document.getElementById('liveFilters')?.style.setProperty('display','none');document.querySelector('.title-actions').innerHTML=operationsLink();collectorControl?.activate();document.getElementById('page').innerHTML=collectorControl?collectorControl.render():'<div class="live-status" role="alert">采集管理组件尚未载入，请重新加载后台。</div>';if(editing){const next=document.getElementById(field.id);if(next&&!next.disabled){next.focus({preventScroll:true});if(selection)next.setSelectionRange?.(...selection)}}document.querySelector('.bottom-note').innerHTML='<span>采集管理</span><span>程序状态和订单入库分别核对</span>';}
+  function renderCollectorPage(){const field=document.activeElement,editing=field?.id==='collectorComputerName'||field?.id==='collectorTaskSearch'||field?.id?.startsWith('collectorPolicy-'),selection=editing&&typeof field.selectionStart==='number'?[field.selectionStart,field.selectionEnd]:null;chrome();document.getElementById('liveFilters')?.style.setProperty('display','none');document.querySelector('.title-actions').innerHTML=periodButton()+operationsLink();collectorControl?.activate();document.getElementById('page').innerHTML=collectorControl?collectorControl.render():'<div class="live-status" role="alert">采集管理组件尚未载入，请重新加载后台。</div>';if(editing){const next=document.getElementById(field.id);if(next&&!next.disabled){next.focus({preventScroll:true});if(selection)next.setSelectionRange?.(...selection)}}document.querySelector('.bottom-note').innerHTML='<span>采集管理</span><span>程序状态和订单入库分别核对</span>';}
   function renderPage(){syncSuccessIdentity();syncPublishedIdentity();clearHiddenDashboardView();syncFeeLookupIdentity();if(feeLookupBatch&&!currentFeeIntent(feeLookupBatch))cancelFeeLookup();normalizePageDirection();prepareOverviewSections();HensemProviderSticky?.clear();if(isWorkorderOperations(state.page)&&workorderOperations){chrome();if(workorderOperations.isDaily())filters();else document.getElementById('liveFilters')?.style.setProperty('display','none');document.getElementById('page').innerHTML=workorderOperations.render();liveHeader();document.querySelector('.bottom-note').innerHTML='<span>工单运营中心</span><span>'+(workorderOperations.isDeposit()?'已采集工单 · 平台当地时间':'按当前筛选手动查询')+'</span>';return}if(state.page==='provider_config'){chrome();document.getElementById('liveFilters')?.style.setProperty('display','none');document.getElementById('page').innerHTML=providerConfigView();liveHeader();document.querySelector('.bottom-note').innerHTML='<span>Supabase 正式归类读模型</span><span>代收、代付共用分类；冲突与未归类单独列出</span>';return}if(state.page==='teams'||state.page==='platform_systems'){chrome();document.getElementById('liveFilters')?.style.setProperty('display','none');document.getElementById('page').innerHTML=platformAssignmentsView();liveHeader();document.querySelector('.bottom-note').innerHTML='<span>Supabase 团队 / 平台归属</span><span>映射可见；未配置平台单独列出</span>';return}chrome();filters();document.getElementById('page').innerHTML=(phasedReadBusy()&&!quietCollectionQuery()&&!(state.page==='providers'&&L.providerReadMode==='published')?'<div class="live-status live-read-phase" role="status">'+E(readPhase.label)+(state.page==='providers'?'':' · 后续统计依次读取')+'</div>':'')+lifecycleNotice()+content();HensemProviderSticky?.mount();mountOverviewSections();if((state.page==='overview'&&L.overviewQueried||state.page==='merchants'&&L.pageQueried&&L.status==='all'&&!['orderNumber','thirdPartyOrderNumber','memberId','systemOrderId','utr'].some(key=>L[key]))&&L.catalogReady&&!L.loading&&!phasedReadBusy()&&!L.feeLookupLoading&&!L.dirty&&!L.error&&!L.restoredPage&&!localPaginationPaint)memberCounts?.ensure();if(L.pageQueried&&(state.page==='events'||state.page==='providers'&&L.results.length>0)&&L.catalogReady&&!L.loading&&!phasedReadBusy()&&!L.queryRetrying&&!L.dirty&&!L.error&&!L.restoredPage&&!localPaginationPaint)submissionAnalysis?.ensure();}
   // Synchronous loader notifications belong to one navigation paint. Reentrant
   // renders from a lazy loader are already reflected by the current render.
@@ -1209,7 +1234,7 @@
     if(action&&!roleAllowed(state.page,action)){button.disabled=true;button.title='当前角色没有此操作权限';}
    }
   }
-  render=function(){if(navigationBatch||renderingPage)return;renderingPage=true;try{const paint=()=>{renderPageTabs();if(state.page==='collector_control')renderCollectorPage();else if(state.page===payoutAttemptsPage)renderPayoutReport(payoutAttempts,'三方出款失败比例');else if(state.page===payoutStagePage)renderPayoutReport(payoutStageAnalysis,'出款耗时分析');else if(isSupervisorPage(state.page))renderSupervisorPage();else renderPage();roleControls();snapshotShadow?.sync()};if(submissionAnalysis?.withSnapshot)submissionAnalysis.withSnapshot(paint);else paint()}finally{renderingPage=false}};
+  render=function(){if(navigationBatch||renderingPage)return;renderingPage=true;try{const paint=()=>{if(state.page!=='collector_control')closePeriodRecords();renderPageTabs();if(state.page==='collector_control')renderCollectorPage();else if(state.page===payoutAttemptsPage)renderPayoutReport(payoutAttempts,'三方出款失败比例');else if(state.page===payoutStagePage)renderPayoutReport(payoutStageAnalysis,'出款耗时分析');else if(isSupervisorPage(state.page))renderSupervisorPage();else renderPage();roleControls();snapshotShadow?.sync()};if(submissionAnalysis?.withSnapshot)submissionAnalysis.withSnapshot(paint);else paint()}finally{renderingPage=false}};
  syncFilters=function(){};
  toggleCenterV3=function(id){state.navGroup=state.navGroup===id?'':id;renderNavigation()};
 

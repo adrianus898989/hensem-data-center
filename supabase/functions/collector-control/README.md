@@ -1,8 +1,9 @@
 # Collector control service
 
-This is the control plane for a locally installed Python manager. It reports
-process state only. It does not inspect order freshness, log in to a source
-platform, execute arbitrary shell commands, or send a Telegram report.
+This is the control plane for a locally installed Python manager. By default it
+reports process state. The optional period reader separates source totals,
+independent M8 checks and delivery evidence. Neither path logs into source
+platforms, executes arbitrary shell commands or sends a Telegram report.
 
 The HTTP contract is `collector-control-contract.md` at repository root. Deploy
 only after applying `supabase/collector-control.sql` and matching the frontend
@@ -26,8 +27,9 @@ is instead explicit for every action in `handler.ts`:
 - Pairing consumes a random 128-bit code once, before its ten-minute expiry.
   Polling verifies its separate random 256-bit bearer inside a transaction that
   locks exactly that device. Another device's ID and a revoked token fail.
-- All new tables have RLS and no direct anon/authenticated access. RPC helpers
-  are SECURITY INVOKER and executable only by service_role. Administrative actor
+- All new tables have RLS and no direct anon/authenticated access. Public RPC wrappers
+  are SECURITY INVOKER and executable only by service_role. The optional period
+  module keeps its scoped definer functions in the private schema. Administrative actor
   IDs originate in fresh Auth, never from submitted JSON. Service keys remain
   in the Edge environment and are not returned to a browser or manager.
 
@@ -43,6 +45,18 @@ under a device credential.
 The service stores only pairing/device SHA-256 hashes. API responses never include
 stored hashes, source credentials, local file paths or child stdout. Public errors
 are fixed codes, and raw upstream errors are neither logged nor returned.
+
+## Optional evidence operations
+
+Apply `supabase/collector-period-store.sql` separately. The private
+`collector_period_release` row starts with both switches off. Hensem uses those
+switches to opt into reads and device reports separately. Other environments
+must also set `M8_BUSINESS_RECORDS_READ=v1` and/or `M8_BUSINESS_RECORDS_INGEST=v1`
+for the corresponding path. An explicit non-v1 setting disables that path.
+The original human proxy accepts the optional `overview` section
+`businessRecords` with fresh owner and scope checks. The device operation
+`reportBusinessRecords` is direct only. No independent order verifier runs
+in this function. See the [storage contract](../../../docs/collector-period-store.md).
 
 ## Behaviour and limits
 
@@ -82,5 +96,5 @@ database, source browser, Telegram chat or existing collector is touched.
 Run with the repository's Node dependencies:
 
 ```sh
-node --test tests/collector-control-backend.test.cjs
+node --test tests/collector-control-backend.test.cjs tests/collector-period-store.test.cjs
 ```

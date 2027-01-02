@@ -38,7 +38,7 @@ test('entry denial prevents all forwarding, including valid control actions', as
   assert.equal(response.status, 403); assert.equal(calls.length, 1);
 });
 test('proxy rejects device operations and malformed or unrecognized human bodies', async () => {
-  for (const body of [{action:'pair'}, {action:'poll'}, {action:'setPolicy'}, {action:'requestRestart'}, {action:'shell'}, [], null, {action:['overview']}]) {
+  for (const body of [{action:'businessRecords',actor:'other'}, {action:'pair'}, {action:'poll'}, {action:'reportBusinessRecords'}, {action:'setPolicy'}, {action:'requestRestart'}, {action:'shell'}, [], null, {action:['overview']}]) {
     const { response, calls } = await run(req(body)); assert.equal(response.status, 400); assert.equal(calls.length, 1);
   }
 });
@@ -88,4 +88,16 @@ test('settings use the same authorized path without retrying ambiguous writes', 
   const result=await run(req(payload),{error:true});
   assert.equal(result.response.status,503);assert.equal(result.calls.length,2);assert.equal(result.calls[1].url,endpoint);
   assert.deepEqual(JSON.parse(result.calls[1].init.body),payload);
+});
+
+test('optional overview section retains the original human proxy, identity checks and no-store policy',async()=>{
+  const body = {action:'overview',section:'businessRecords'};
+  const denied = await run(req(body),{allowed:false});
+  assert.equal(denied.response.status,403);
+  assert.equal(denied.calls.length,1);
+  const result = await run(req(body),{response:json({ok:true,recordsSnapshot:null})});
+  assert.equal(result.calls.length,2);
+  assert.equal(result.calls[1].url,endpoint);
+  assert.deepEqual(JSON.parse(result.calls[1].init.body),body);
+  assert.equal(result.response.headers.get('cache-control'),'private, no-store');
 });

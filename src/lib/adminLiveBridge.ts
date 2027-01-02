@@ -13,7 +13,7 @@ export const PREPARED_AGGREGATE_PAGES = new Set(["overview","collection","payout
 const actions = ["memberDaily","catalog","syncHealth","intakeCoverage","reportSummary","pendingSnapshot","collectedData","query","aggregate","details","analysisOrders","rates","ratesSheet","payoutConfig","autoWithdraw","depositIssues","workorders","providerConfig","platformAssignments","providerOptions","configurationAccess","configurationWrite","withdrawReasons","withdrawNote"];
 const keys = new Set(["basis","durationVersion","durationRange","scopeTargets","amountBands","feedIds","feeds","sourceKind","dataset","action","platformId","startAt","endAt","direction","status","orderNumber","thirdPartyOrderNumber","memberId","systemOrderId","utr","providers","channelTypes","currency","amountMin","amountMax","amountMaxExclusive","hourRange","offset","limit","scopeType","country","platform","provider","rawProvider","canonicalProvider","query","sheetId","operation","system","team","view","platforms","platformIds","expectedVersion","mappingId","sourceSystem","countryCode","sourceCountry","sourcePlatform","platformName","userId","canManage","account","date","kind","hour","bucket","cumulative","sort","ascending","daily","reason","category","reasonKey","operatorKey","dateMode","match","followupStatus","workOrderNumber","reply","utrMatch","kycCorrect","staffCode","upiId","kycUpiId"]);
 export function validateCollectorControlRequest(p:Record<string,unknown>):Record<string,unknown>{
- const fields:Record<string,string[]>={overview:[],createPairing:["name"],revokeDevice:["deviceId"],setDesired:["deviceId","taskId","desiredState","expectedRevision"],requestRestart:["deviceId","taskId","restartInstance","expectedRevision"],requestWake:["deviceId","taskId","wakeInstance","expectedRevision"],setPolicy:["deviceId","taskId","policy","expectedRevision"]};
+ const fields:Record<string,string[]>={overview:[],businessRecords:[],createPairing:["name"],revokeDevice:["deviceId"],setDesired:["deviceId","taskId","desiredState","expectedRevision"],requestRestart:["deviceId","taskId","restartInstance","expectedRevision"],requestWake:["deviceId","taskId","wakeInstance","expectedRevision"],setPolicy:["deviceId","taskId","policy","expectedRevision"]};
  const operation=typeof p.operation==="string"?p.operation:"",required=Object.prototype.hasOwnProperty.call(fields,operation)?fields[operation]:undefined;
  if(p.action!=="collectorControl"||!required||Object.keys(p).some(key=>!["action","operation",...required].includes(key))||required.some(key=>!(key in p)))throw Error("采集管理参数无效");
  if(operation==="createPairing"&&(typeof p.name!=="string"||!p.name.trim()||p.name!==p.name.trim()||p.name.length>80||/[\u0000-\u001f\u007f]/.test(p.name)))throw Error("请填写1至80字的电脑名称");
@@ -573,7 +573,8 @@ export async function adminLiveRequest(session:DashboardSession,input:unknown,si
   const {operation,...fields}=request;delete fields.action;
   // Preserve the fixed human gateway. Old services reject the new shapes
   // as a unit; never retry with fewer fields or a different target state.
-  const body=operation==="requestRestart"||operation==="requestWake"?{action:"setDesired",desiredState:"running",...fields}:
+  const body=operation==="businessRecords"?{action:"overview",section:"businessRecords"}:
+             operation==="requestRestart"||operation==="requestWake"?{action:"setDesired",desiredState:"running",...fields}:
              operation==="setPolicy"?{action:"setDesired",...fields}:{action:operation,...fields};
   const response=await fetch("https://data-center.workdesk-hub.workers.dev/hensem-data-center/api/collector-control",{method:"POST",body:JSON.stringify(body),headers:{Authorization:`Bearer ${current.access_token}`,"Content-Type":"application/json"},signal,cache:"no-store",redirect:"error",credentials:"omit"});
   if(response.status===401)throw new AdminLiveAccessError("登录已失效，请重新登录",'session');
@@ -713,11 +714,16 @@ export function installAdminLiveBridge(options:{source:()=>Window|null|undefined
     };
     assertPayoutReportAccess();
     if((item.request as {action?:unknown})?.action==="collectorControl"){
-     const request=validateAdminLiveRequest(item.request),access=options.roleAccess?.(),permission=request.operation==="overview"?"view":"edit";
+     const request=validateAdminLiveRequest(item.request),access=options.roleAccess?.(),permission=request.operation==="overview"||request.operation==="businessRecords"?"view":"edit";
+     if(request.operation==="businessRecords"&&access?.mode!=="owner")throw Error("当前账号无法查看业务记录");
      if(item.page!=="collector_control"||!access?.canView||!(access.mode==="owner"||access.mode==="assigned"&&access.permissions.includes("collector_control.view")&&access.permissions.includes("collector_control."+permission)))throw Error("当前账号没有采集管理操作权限");
     }
     const result=await adminLiveRequest(inputSession,item.request,controller.signal,{assigned:options.roleAccess?.()?.mode==="assigned",page:item.page},observeSession);
     assertPayoutReportAccess();
+    if((item.request as {action?:unknown}).action==="collectorControl"&&(item.request as {operation?:unknown}).operation==="businessRecords"){
+     const access=options.roleAccess?.();
+     if(!access?.canView||access.mode!=="owner")throw Error("业务记录查看权限已变更");
+    }
     if(Date.now()>=item.deadline)stop(item,true);
     // Token rotation within one account does not invalidate a successful read.
     // An old account must never deliver its data into the current document.
@@ -812,10 +818,11 @@ export function makeAdminLiveDocument(html:string,channel:string,roleAccess?:Das
    // Configuration batches continue while the user browses another page. Keep
    // their original permission context; the server still checks this page and action.
    const page=request?.action==='payoutConfig'?'payout_config':window.hensemCurrentAdminPage?.()||window.hensemAdminInitialPage;
-   const operation=(request?.action==='depositStatistics'&&request.section==='recovery'||request?.action==='providerSnapshot')&&request.export===true?'export':request?.action==='collectorControl'?(request.operation==='overview'?'view':'edit'):request?.action==='withdrawNote'?'edit':request?.action==='configurationWrite'?(request.operation==='grant'?'grant':'edit'):['catalog','providerOptions','configurationAccess'].includes(request?.action)?'view':'query';
+   const operation=(request?.action==='depositStatistics'&&request.section==='recovery'||request?.action==='providerSnapshot')&&request.export===true?'export':request?.action==='collectorControl'?(request.operation==='overview'||request.operation==='businessRecords'?'view':'edit'):request?.action==='withdrawNote'?'edit':request?.action==='configurationWrite'?(request.operation==='grant'?'grant':'edit'):['catalog','providerOptions','configurationAccess'].includes(request?.action)?'view':'query';
    if(request?.action==='payoutAttempts'&&page!=='payout_attempt_failures'){reject(error('代付尝试查询页面无效','ROLE_DENIED'));return;}
    if(request?.action==='payoutStageAnalysis'&&(!(${payoutStagePageAllowed.toString()})(page,request.operation,request.section)||!window.hensemRoleAllowed('payout_stage_analysis','query')||request.operation==='details'&&!window.hensemRoleAllowed('payout_stage_analysis','detail'))){reject(error('当前账号没有出款耗时分析权限','ROLE_DENIED'));return;}
    if(request?.action==='providerSnapshot'&&page!=='providers'){reject(error('快照核验仅在代收汇总页面可用','ROLE_DENIED'));return;}
+   if(request?.action==='collectorControl'&&request.operation==='businessRecords'&&window.hensemRoleAccess?.mode!=='owner'){reject(error('当前账号无法查看业务记录','ROLE_DENIED'));return;}
    if(request?.action==='collectorControl'&&page!=='collector_control'){reject(error('采集管理页面无效','ROLE_DENIED'));return;}
    if(request?.providerHourMatrix===true&&page!=='time'||request?.providerAmountMatrix===true&&page!=='amount'){reject(error('成功率矩阵与当前分析页面不匹配','ROLE_DENIED'));return;}
    if(!window.hensemRoleAllowed(page,operation)){reject(error('当前角色没有此页面或操作权限','ROLE_DENIED'));return;}
@@ -829,7 +836,7 @@ export function makeAdminLiveDocument(html:string,channel:string,roleAccess?:Das
    try{parent.postMessage({type:'${LIVE_REQUEST}',channel,id,request,page,deadline},hostOrigin)}catch(e){release(id);reject(e)}
  })};
  // Navigation cancels read requests only; an in-flight edit must keep its outcome.
- window.hensemLiveCancelRequests=function(actions){let count=0;for(const [id,q]of [...requests]){if(['configurationWrite','withdrawNote'].includes(q.request&&q.request.action)||q.request?.action==='collectorControl'&&q.request.operation!=='overview')continue;if(Array.isArray(actions)&&!actions.includes(q.request&&q.request.action))continue;cancel(id);count++;}return count};
+ window.hensemLiveCancelRequests=function(actions){let count=0;for(const [id,q]of [...requests]){if(['configurationWrite','withdrawNote'].includes(q.request&&q.request.action)||q.request?.action==='collectorControl'&&!['overview','businessRecords'].includes(q.request.operation))continue;if(Array.isArray(actions)&&!actions.includes(q.request&&q.request.action))continue;cancel(id);count++;}return count};
  addEventListener('message',event=>{const data=event.data;if(event.source!==parent||event.origin!==hostOrigin||!data||data.type!=='${LIVE_RESPONSE}'||data.channel!==channel||typeof data.id!=='string'||!/^[a-zA-Z0-9_-]{1,100}$/.test(data.id))return;const pending=requests.get(data.id);if(!pending)return;if(Date.now()>=pending.deadline){cancel(data.id,true);return;}const q=release(data.id);if(data.error&&['ADMIN_LIVE_SESSION_DENIED','ADMIN_LIVE_PERMISSION_DENIED'].includes(data.code)){accessDeniedCode=data.code;window.hensemRoleAccess={mode:'assigned',canView:false,permissions:[]};window.hensemDataScope={mode:'selected',identity:''};}data.error?q.reject(error(data.error,data.code)):q.resolve(data.result)});
 })();</script>`;
  return html.replace(/(<!doctype html>)/i,"$1"+script);

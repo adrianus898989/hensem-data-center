@@ -6,7 +6,10 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TASK_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const instanceId = (value: unknown) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 type ObjectValue = Record<string, unknown>;
-type Options = { url: string; publicKey: string; serviceKey: string; proxyKeySha256: string; allowedOrigins: string[]; fetch?: typeof fetch; randomBytes?: (size: number) => Uint8Array };
+type Options = { url: string; publicKey: string; serviceKey: string; proxyKeySha256: string; allowedOrigins: string[]; fetch?: typeof fetch; randomBytes?: (size: number) => Uint8Array;
+  businessStore?: boolean; businessIngest?: boolean;
+  // Offline readers supply an independently joined snapshot. Devices cannot attest to M8 receipts.
+  readBusinessRecords?: (actor: string) => Promise<unknown> };
 class PublicError extends Error { constructor(public status: number, public code: string) { super(code); } }
 const fail = (status: number, code: string): never => { throw new PublicError(status, code); };
 const object = (value: unknown): value is ObjectValue => !!value && typeof value === 'object' && !Array.isArray(value);
@@ -20,6 +23,99 @@ function validPolicy(value: unknown) {
   return (autoLogin === null || typeof autoLogin === 'boolean') &&
     (intervalSeconds === null || Number.isSafeInteger(intervalSeconds) && Number(intervalSeconds) >= 60 && Number(intervalSeconds) <= 86400) &&
     (notifyGroup === null || typeof notifyGroup === 'string' && /^[A-Za-z0-9_-]{1,48}$/.test(notifyGroup) && !/^-?[0-9]+$/.test(notifyGroup));
+}
+// v1 accepts only bounded, redacted scalar values. Rebuild the response so an
+// adapter cannot accidentally return raw provider payloads or extra properties.
+const proofReasons = new Set(['auth', 'timeout', 'rate_limit', 'network', 'rejected', 'missing_source', 'no_receipt', 'low_disk', 'unknown']);
+const proofKey = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,79}$/;
+const sensitiveAlias = /(?:[0-9]{6,}:[A-Za-z0-9_-]{20,}|eyJ[A-Za-z0-9_-]+\.|^WD[0-9]{14})/i;
+function checkRecord(condition: unknown): asserts condition {
+  if (!condition) throw new Error('invalid_snapshot');
+}
+function recordObject(raw: unknown, keys: string[]) {
+  checkRecord(object(raw) && Object.keys(raw).length === keys.length && keys.every(k => Object.prototype.hasOwnProperty.call(raw, k)));
+  return raw;
+}
+function recordKey(value: unknown, pattern: RegExp) {
+  checkRecord(typeof value === 'string' && pattern.test(value) && !sensitiveAlias.test(value));
+  return value;
+}
+function recordTime(value: unknown) {
+  checkRecord(typeof value === 'string');
+  const match = /^(\d{4}-\d\d-\d\d)T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.(\d{1,6}))?(?:Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/.exec(value);
+  const ms = Date.parse(value);
+  checkRecord(match && Number.isFinite(ms) && !value.startsWith('0000-') && new Date(match[1]).toISOString().slice(0,10) === match[1]);
+  // Date.parse truncates fractional seconds past milliseconds.
+  return { text: value, ms, micros: Number((match[2] || '').padEnd(6, '0').slice(3)) };
+}
+function earlier(a: ReturnType<typeof recordTime>, b: ReturnType<typeof recordTime>) {
+  return a.ms < b.ms || (a.ms === b.ms && a.micros < b.micros);
+}
+function businessTotals(raw: ObjectValue) {
+  const { count, amounts } = raw;
+  checkRecord(count === null || (Number.isSafeInteger(count) && Number(count) >= 0));
+  if (amounts === null) return { count, amounts: null };
+  checkRecord(object(amounts) && Object.keys(amounts).length <= 16);
+  const values: Record<string, string | null> = {};
+  for (const [currency, amount] of Object.entries(amounts).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) {
+    checkRecord(/^[A-Z]{3,8}$/.test(currency));
+    checkRecord(amount === null || (typeof amount === 'string' && /^(?:0|[1-9]\d{0,19})(?:\.\d{1,8})?$/.test(amount)));
+    values[currency] = typeof amount === 'string' ? amount : null;
+  }
+  return { count, amounts: values };
+}
+function businessReceipt(raw: unknown, asOf: ReturnType<typeof recordTime>, m8: boolean) {
+  if (raw === null) return null;
+  const value = recordObject(raw, ['status', 'at', 'proof', 'reason', ...(m8 ? ['count', 'amounts'] : [])]);
+  const { status, reason } = value;
+  checkRecord(status === 'confirmed' || status === 'failed' || status === 'partial' || status === 'pending');
+  checkRecord(reason === null || (typeof reason === 'string' && proofReasons.has(reason)));
+  const at = value.at === null ? null : recordTime(value.at);
+  const proof = value.proof === null ? null : recordKey(value.proof, proofKey);
+  if (at) checkRecord(!earlier(asOf, at));
+  if (status === 'confirmed') checkRecord(at && proof && reason === null);
+  if (status === 'failed') checkRecord(at && reason);
+  return { status, at: at?.text ?? null, proof, reason, ...(m8 ? businessTotals(value) : {}) };
+}
+function businessSnapshot(raw: unknown) {
+  const input = recordObject(raw, ['version', 'asOf', 'partial', 'records']);
+  const asOf = recordTime(input.asOf);
+  checkRecord(input.version === 1 && typeof input.partial === 'boolean' && Array.isArray(input.records) && input.records.length <= 500);
+  const seen = new Set<string>(), sent = new Set<string>(), zones = new Set<string>();
+  const periods = new Map<string, string>();
+  const records = [];
+  for (const item of input.records) {
+    const row = recordObject(item, ['taskId', 'platform', 'business', 'periodKey', 'zone', 'start', 'end', 'dueAt', 'group', 'source', 'm8', 'delivery']);
+    const taskId = recordKey(row.taskId, TASK_ID), platform = recordKey(row.platform, /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/);
+    const business = recordKey(row.business, /^[a-z][a-z0-9_]{0,47}$/), periodKey = recordKey(row.periodKey, proofKey);
+    const group = row.group === null ? null : recordKey(row.group, /^[a-zA-Z][a-zA-Z0-9_-]{0,47}$/);
+    const zone = recordKey(row.zone, /^[a-zA-Z][a-zA-Z0-9_+/-]{0,79}$/);
+    if (!zones.has(zone)) {
+      new Intl.DateTimeFormat('en', { timeZone: zone });
+      zones.add(zone);
+    }
+    const start = recordTime(row.start), end = recordTime(row.end);
+    const dueAt = row.dueAt === null ? null : recordTime(row.dueAt).text;
+    checkRecord(earlier(start, end) && (group !== null || (dueAt === null && row.delivery === null)));
+    const period = [taskId, platform, business, periodKey];
+    const key = JSON.stringify([...period, group]);
+    checkRecord(!seen.has(key));
+    seen.add(key);
+    const source = row.source === null ? null : businessTotals(recordObject(row.source, ['count', 'amounts']));
+    const m8 = businessReceipt(row.m8, asOf, true), delivery = businessReceipt(row.delivery, asOf, false);
+    // One source window and M8 receipt apply to all delivery targets for a period.
+    const periodId = JSON.stringify(period);
+    const totals = JSON.stringify([zone, start.ms, start.micros, end.ms, end.micros, source, m8]);
+    checkRecord(!periods.has(periodId) || periods.get(periodId) === totals);
+    periods.set(periodId, totals);
+    if (delivery?.status === 'confirmed') {
+      const receipt = JSON.stringify([...period, delivery.proof]);
+      checkRecord(!sent.has(receipt));
+      sent.add(receipt);
+    }
+    records.push({ taskId, platform, business, periodKey, zone, start: start.text, end: end.text, dueAt, group, source, m8, delivery });
+  }
+  return { version: 1, asOf: asOf.text, partial: input.partial, records };
 }
 function label(value: unknown) { return typeof value === 'string' && value.trim().length >= 1 && value.length <= 80 && !/[\u0000-\u001f\u007f-\u009f]/.test(value); }
 function version(value: unknown) { return typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,39}$/.test(value); }
@@ -82,12 +178,12 @@ export function createCollectorControlHandler(options: Options) {
     const profiles = await upstream('/rest/v1/dashboard_profiles?select=auth_user_id,role,active&auth_user_id=eq.' + encodeURIComponent(String(user.id)) + '&limit=1', token, options.publicKey);
     const profile = Array.isArray(profiles) && profiles.length === 1 ? profiles[0] : null;
     if (!object(profile) || profile.auth_user_id !== user.id || profile.active !== true || !['owner', 'admin', 'viewer'].includes(String(profile.role))) fail(403, 'permission_denied');
-    if (profile.role === 'owner') return { actor: String(user.id), canEdit: true };
+    if (profile.role === 'owner') return { actor: String(user.id), canEdit: true, owner: true };
     const role = await upstream('/rest/v1/rpc/dashboard_role_access', token, options.publicKey, {});
     if (!object(role) || role.mode !== 'assigned' || role.canView !== true || !Array.isArray(role.permissions) || role.permissions.some(p => typeof p !== 'string') || !role.permissions.includes('collector_control.view')) fail(403, 'permission_denied');
     const canEdit = role.permissions.includes('collector_control.edit');
     if (needsEdit && !canEdit) fail(403, 'permission_denied');
-    return { actor: String(user.id), canEdit };
+    return { actor: String(user.id), canEdit, owner: false };
   }
   return async (request: Request): Promise<Response> => {
     const origin = request.headers.get('origin');
@@ -103,7 +199,7 @@ export function createCollectorControlHandler(options: Options) {
       if (!options.url || !options.publicKey || !options.serviceKey) fail(503, 'service_unavailable');
       const body = await boundedBody(request);
       const action = body.action;
-      if (typeof action !== 'string' || !['overview', 'createPairing', 'revokeDevice', 'setDesired', 'pair', 'poll'].includes(action)) fail(400, 'invalid_request');
+      if (typeof action !== 'string' || !['overview', 'reportBusinessRecords', 'createPairing', 'revokeDevice', 'setDesired', 'pair', 'poll'].includes(action)) fail(400, 'invalid_request');
       if (action === 'pair') {
         fields(body, ['action', 'code', 'agentVersion']);
         if (typeof body.code !== 'string' || !/^[0-9A-Fa-f]{32}$/.test(body.code) || !version(body.agentVersion)) fail(400, 'invalid_request');
@@ -112,9 +208,32 @@ export function createCollectorControlHandler(options: Options) {
         if (!uuid(value.deviceId)) fail(503, 'service_unavailable');
         return json({ ok: true, deviceId: value.deviceId, token, pollSeconds: 15 });
       }
+      if (action === 'reportBusinessRecords' && options.businessIngest !== true) fail(403, 'permission_denied');
       const authorization = request.headers.get('authorization') || '';
-      if (!/^Bearer [^\s]{1,4096}$/.test(authorization)) fail(401, action === 'poll' ? 'device_denied' : 'login_required');
+      const deviceAction = action === 'poll' || action === 'reportBusinessRecords';
+      if (!/^Bearer [^\s]{1,4096}$/.test(authorization)) fail(401, deviceAction ? 'device_denied' : 'login_required');
       const token = authorization.slice(7);
+      if (action === 'reportBusinessRecords') {
+        fields(body, ['action', 'deviceId', 'snapshot']);
+        if (!/^[a-f0-9]{64}$/.test(token)) fail(401, 'device_denied');
+        if (!uuid(body.deviceId) || !object(body.snapshot) || !Array.isArray(body.snapshot.records) ||
+            body.snapshot.records.length < 1 || body.snapshot.records.length > 100) fail(400, 'invalid_request');
+        let snapshot: ReturnType<typeof businessSnapshot>;
+        try {
+          snapshot = businessSnapshot(body.snapshot);
+        } catch {
+          return fail(400, 'invalid_request');
+        }
+        if (snapshot.records.some(row => row.m8 !== null || row.taskId !== snapshot.records[0].taskId)) fail(400, 'invalid_request');
+        // The device RPC authenticates this exact credential and applies the batch atomically.
+        const { accepted, unchanged } = await rpc('business_report', {
+          p_device_id: body.deviceId, p_token_hash: await sha256(token), p_snapshot: snapshot,
+        });
+        if (typeof accepted !== 'number' || !Number.isSafeInteger(accepted) || accepted < 0 ||
+            typeof unchanged !== 'number' || !Number.isSafeInteger(unchanged) || unchanged < 0 ||
+            accepted + unchanged !== snapshot.records.length) fail(503, 'service_unavailable');
+        return json({ ok: true, accepted, unchanged });
+      }
       if (action === 'poll') {
         fields(body, ['action', 'deviceId', 'agentVersion', 'tasks']);
         if (!/^[a-f0-9]{64}$/.test(token)) fail(401, 'device_denied');
@@ -137,6 +256,16 @@ export function createCollectorControlHandler(options: Options) {
         return json({ ok: true, pollSeconds: 15, tasks: value.tasks });
       }
       const access = await human(request, token, action !== 'overview');
+      if (action === 'overview' && body.section === 'businessRecords') {
+        fields(body, ['action', 'section']);
+        // A collector operator's view/edit permissions do not imply access to business totals.
+        if (!access.owner) fail(403, 'permission_denied');
+        // RPC errors (including revoked access) propagate. Only an explicit null means no source.
+        const raw = options.businessStore === true
+          ? (await rpc('business_records', { p_actor: access.actor })).recordsSnapshot
+          : options.readBusinessRecords ? await options.readBusinessRecords(access.actor) : null;
+        return json({ ok: true, recordsSnapshot: raw === null ? null : businessSnapshot(raw) });
+      }
       if (action === 'overview') {
         fields(body, ['action']);
         const value = await rpc('overview', {});

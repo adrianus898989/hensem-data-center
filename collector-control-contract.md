@@ -127,3 +127,24 @@ current revision returns the same versions. A policy cannot carry a runtime
 intent or a restart. Only an adapter receipt may populate policyApplied.
 External tasks can be monitored and have settings staged while their original
 launcher remains the sole owner of their lifecycle.
+
+## Optional period evidence in the existing control panel
+
+The two operations below are independent and disabled by default. The panel
+loads records only on explicit open or refresh. Heartbeats and the 15-second
+overview keep their original payloads.
+
+- Human `{action:"overview",section:"businessRecords"}` uses the existing authenticated Worker
+  path. The verified active owner needs explicit task, platform and business
+  grants within the current dashboard scope. With no reader or eligible route
+  the response is `{ok:true,recordsSnapshot:null}`. A configured route with no
+  observations returns an empty records list. Errors fail closed.
+- Device `{action:"reportBusinessRecords",deviceId,snapshot}` is direct Edge
+  only. Send 1–100 records from a single registered task, at most 65,536
+  bytes including the envelope. Each record must set `m8:null`. A successful
+  response returns `{ok:true,accepted,unchanged}`, whose counts sum to the input
+  record count. This receipt never advances an order cursor or triggers a send.
+
+See [period storage and access](docs/collector-period-store.md) for activation,
+independent M8 reconciliation and rollback. The [local join](docs/collector-period-join.md)
+remains available for isolated fixture validation.
